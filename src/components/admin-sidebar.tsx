@@ -21,6 +21,7 @@ import {
   LayoutDashboard,
   Home,
   LogOut,
+  MessageSquareHeart,
 } from "lucide-react";
 import { useLanguage } from "@/components/language-provider";
 
@@ -37,7 +38,8 @@ export type AdminTabType =
   | "monetization"
   | "ads"
   | "reconciliation"
-  | "audit";
+  | "audit"
+  | "feedback";
 
 interface AdminSidebarProps {
   currentUser: {
@@ -62,6 +64,7 @@ interface AdminSidebarProps {
   jobsCount?: number;
   reviewsCount?: number;
   adsCount?: number;
+  feedbacksCount?: number;
   onSignOut?: () => void;
 }
 
@@ -79,6 +82,7 @@ export default function AdminSidebar({
   jobsCount = 0,
   reviewsCount = 0,
   adsCount = 0,
+  feedbacksCount = 0,
   onSignOut,
 }: AdminSidebarProps) {
   const { tx } = useLanguage();
@@ -314,6 +318,23 @@ export default function AdminSidebar({
                     <span>{tx("Reviews & Ratings", "समीक्षाहरू")}</span>
                     {reviewsCount > 0 && (
                       <span className="text-[10px] text-slate-400">({reviewsCount})</span>
+                    )}
+                  </div>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleSelectTab("feedback")}
+                className={navItemClass("feedback")}
+                title={collapsed ? tx("User Feedback", "प्रयोगकर्ता सुझाव") : undefined}
+              >
+                <MessageSquareHeart className="w-4 h-4 shrink-0 text-orange-500" />
+                {!collapsed && (
+                  <div className="flex-1 flex items-center justify-between">
+                    <span>{tx("User Feedback", "प्रयोगकर्ता सुझाव")}</span>
+                    {feedbacksCount > 0 && (
+                      <span className="text-[10px] text-slate-400">({feedbacksCount})</span>
                     )}
                   </div>
                 )}

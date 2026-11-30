@@ -711,7 +711,6 @@ export default function DashboardSidebar({
                   <MessageSquareHeart className="w-4 h-4 shrink-0 text-orange-600 dark:text-orange-400" />
                   <span>{tx("Send Feedback", "सुझाव पठाउनुहोस्")}</span>
                 </span>
-                <Sparkles className="w-3.5 h-3.5 text-orange-500/80 shrink-0" />
               </button>
 
               {/* Desktop Collapse Button */}

@@ -174,3 +174,132 @@ View your dashboard: ${dashboardUrl}
     return { success: true, simulated: true };
   }
 }
+
+interface SendFeedbackEmailParams {
+  category: string;
+  rating: number | null;
+  message: string;
+  submitterEmail?: string | null;
+  submitterName?: string | null;
+  pageUrl?: string | null;
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+export async function sendFeedbackEmail(params: SendFeedbackEmailParams): Promise<{
+  success: boolean;
+  simulated?: boolean;
+  error?: string;
+}> {
+  const { category, rating, message, submitterEmail, submitterName, pageUrl } = params;
+
+  const gmailUser = process.env.GMAIL_USER || process.env.SMTP_USER;
+  const gmailPass = process.env.GMAIL_APP_PASSWORD || process.env.SMTP_PASS;
+  const recipient = process.env.FEEDBACK_TO_EMAIL || gmailUser;
+
+  const stars = rating ? `${"★".repeat(rating)}${"☆".repeat(5 - rating)} (${rating}/5)` : "Not rated";
+  const safeMessage = escapeHtml(message).replaceAll("\n", "<br />");
+  const safeSender = escapeHtml(submitterName || submitterEmail || "Anonymous Guest");
+  const safeEmail = submitterEmail ? escapeHtml(submitterEmail) : "Not provided";
+  const safePage = pageUrl ? escapeHtml(pageUrl) : "Unknown";
+
+  const htmlContent = `
+    <!DOCTYPE html>
+    <html>
+      <head>
+        <meta charset="utf-8">
+        <style>
+          body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #f8fafc; margin: 0; padding: 0; color: #1e293b; }
+          .container { max-width: 580px; margin: 24px auto; background: #ffffff; border-radius: 20px; overflow: hidden; border: 1px solid #e2e8f0; }
+          .header { background: linear-gradient(135deg, #ea580c 0%, #f59e0b 100%); padding: 28px 32px; color: #ffffff; }
+          .header h1 { margin: 0; font-size: 20px; font-weight: 800; }
+          .header p { margin: 6px 0 0 0; font-size: 13px; opacity: 0.95; }
+          .content { padding: 28px 32px; }
+          .badge { display: inline-block; background: #ffedd5; color: #c2410c; font-size: 11px; font-weight: 700; text-transform: uppercase; padding: 4px 10px; border-radius: 9999px; }
+          .meta { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 14px; padding: 16px; margin: 16px 0; font-size: 13px; }
+          .meta-row { margin-bottom: 8px; }
+          .meta-row:last-child { margin-bottom: 0; }
+          .label { color: #64748b; font-weight: 600; }
+          .msg-box { background: #fff7ed; border: 1px solid #fed7aa; border-radius: 14px; padding: 16px; font-size: 14px; line-height: 1.6; color: #0f172a; }
+          .footer { background: #f1f5f9; padding: 16px 32px; text-align: center; font-size: 12px; color: #64748b; border-top: 1px solid #e2e8f0; }
+        </style>
+      </head>
+      <body>
+        <div class="container">
+          <div class="header">
+            <h1>New KamGhar Feedback</h1>
+            <p>Submitted from the KamGhar web app</p>
+          </div>
+          <div class="content">
+            <span class="badge">${escapeHtml(category)}</span>
+            <div class="meta">
+              <div class="meta-row"><span class="label">From:</span> <strong>${safeSender}</strong></div>
+              <div class="meta-row"><span class="label">Email:</span> ${safeEmail}</div>
+              <div class="meta-row"><span class="label">Rating:</span> ${stars}</div>
+              <div class="meta-row"><span class="label">Page:</span> <code>${safePage}</code></div>
+            </div>
+            <div class="msg-box">${safeMessage}</div>
+          </div>
+          <div class="footer">
+            KamGhar Feedback System • ${new Date().toLocaleString("en-US", { timeZone: "Asia/Kathmandu" })} NPT
+          </div>
+        </div>
+      </body>
+    </html>
+  `;
+
+  const textContent = [
+    `New KamGhar Feedback (${category})`,
+    `From: ${submitterName || submitterEmail || "Anonymous Guest"}`,
+    `Email: ${submitterEmail || "Not provided"}`,
+    `Rating: ${stars}`,
+    `Page: ${pageUrl || "Unknown"}`,
+    "",
+    message,
+  ].join("\n");
+
+  if (gmailUser && gmailPass && recipient) {
+    try {
+      const transporter = nodemailer.createTransport({
+        service: "gmail",
+        auth: {
+          user: gmailUser,
+          pass: gmailPass,
+        },
+      });
+
+      await transporter.sendMail({
+        from: `"KamGhar Feedback" <${gmailUser}>`,
+        to: recipient,
+        ...(submitterEmail ? { replyTo: submitterEmail } : {}),
+        subject: `[KamGhar Feedback • ${category}] ${rating ? `${rating}★ ` : ""}from ${submitterName || submitterEmail || "Guest"}`,
+        text: textContent,
+        html: htmlContent,
+      });
+
+      console.log(`[KamGhar Mailer] Sent feedback email to ${recipient}`);
+      return { success: true };
+    } catch (err) {
+      console.error("[KamGhar Mailer] Failed to send feedback email:", err);
+      return {
+        success: false,
+        error: err instanceof Error ? err.message : "SMTP send failed",
+      };
+    }
+  }
+
+  console.log("[KamGhar Mailer] Feedback email skipped (GMAIL_USER/GMAIL_APP_PASSWORD not configured):", {
+    category,
+    rating,
+    submitterEmail,
+    pageUrl,
+  });
+  return { success: true, simulated: true };
+}

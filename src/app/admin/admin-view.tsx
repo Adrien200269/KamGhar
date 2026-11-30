@@ -63,6 +63,8 @@ import { useLanguage } from "@/components/language-provider";
 import { VoiceNotePlayer } from "@/components/voice-note";
 import AdminAdsPanel from "@/components/admin-ads-panel";
 import type { AdminAdItem } from "@/app/actions/ads";
+import AdminFeedbackPanel from "@/components/admin-feedback-panel";
+import type { AdminFeedbackItem } from "@/app/actions/feedback";
 import {
   updateUserRoleByAdmin,
   toggleUserPhoneVerifiedByAdmin,
@@ -360,6 +362,7 @@ export default function AdminView({
   analyticsData: initialAnalyticsData,
   auditLogs: initialAuditLogs = [],
   ads: initialAds = [],
+  feedbacks: initialFeedbacks = [],
 }: {
   currentUser: {
     id: string;
@@ -382,6 +385,7 @@ export default function AdminView({
   analyticsData?: FunnelAnalytics;
   auditLogs?: AuditLogEntry[];
   ads?: AdminAdItem[];
+  feedbacks?: AdminFeedbackItem[];
 }) {
   const router = useRouter();
   const { tx } = useLanguage();
@@ -413,6 +417,7 @@ export default function AdminView({
     broadcast: { en: "Emergency Broadcasts", ne: "आपतकालीन सूचना" },
     analytics: { en: "Funnel Analytics", ne: "फनेल विश्लेषण" },
     audit: { en: "Audit Logs", ne: "अडिट लग" },
+    feedback: { en: "User Feedback", ne: "प्रयोगकर्ता सुझाव" },
   };
 
   // Notifications / Feedback Toast
@@ -887,6 +892,7 @@ export default function AdminView({
         jobsCount={initialJobs.length}
         reviewsCount={initialReviews.length}
         adsCount={initialAds.length}
+        feedbacksCount={initialFeedbacks.length}
         onSignOut={handleSignOut}
       />
 
@@ -2112,6 +2118,10 @@ export default function AdminView({
         {/* ═══════════════════════════════════════════════════════════════════ */}
         {activeTab === "ads" && (
           <AdminAdsPanel initialAds={initialAds} showToast={showToast} />
+        )}
+
+        {activeTab === "feedback" && (
+          <AdminFeedbackPanel feedbacks={initialFeedbacks} />
         )}
 
         {/* ═══════════════════════════════════════════════════════════════════ */}

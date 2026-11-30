@@ -3,6 +3,7 @@
 import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
 import { prisma } from "@/lib/prisma";
+import { sendFeedbackEmail } from "@/lib/email";
 
 const SubmitFeedbackSchema = z.object({
   category: z.enum(["GENERAL", "BUG", "FEATURE", "UX"]).default("GENERAL"),
@@ -47,6 +48,7 @@ export async function submitFeedback(
   try {
     let userId: string | null = null;
     let resolvedEmail: string | null = email ? email : null;
+    let submitterName: string | null = null;
 
     const supabase = await createClient();
     const {
@@ -56,11 +58,18 @@ export async function submitFeedback(
     if (user) {
       const dbUser = await prisma.user.findUnique({
         where: { id: user.id },
-        select: { id: true, email: true },
+        select: {
+          id: true,
+          email: true,
+          workerProfile: { select: { name: true } },
+          recruiterProfile: { select: { name: true } },
+        },
       });
       if (dbUser) {
         userId = dbUser.id;
         resolvedEmail = dbUser.email;
+        submitterName =
+          dbUser.workerProfile?.name || dbUser.recruiterProfile?.name || null;
       } else if (!resolvedEmail && user.email) {
         resolvedEmail = user.email;
       }
@@ -77,6 +86,15 @@ export async function submitFeedback(
       },
     });
 
+    await sendFeedbackEmail({
+      category,
+      rating: rating ?? null,
+      message,
+      submitterEmail: resolvedEmail,
+      submitterName,
+      pageUrl: pageUrl || null,
+    });
+
     return { success: true };
   } catch (err) {
     console.error("Failed to submit feedback:", err);
@@ -84,5 +102,73 @@ export async function submitFeedback(
       success: false,
       error: "Unable to submit feedback right now. Please try again.",
     };
+  }
+}
+
+export type AdminFeedbackItem = {
+  id: string;
+  userId: string | null;
+  email: string | null;
+  category: "GENERAL" | "BUG" | "FEATURE" | "UX";
+  rating: number | null;
+  message: string;
+  pageUrl: string | null;
+  createdAt: Date;
+  user: {
+    id: string;
+    email: string;
+    role: string;
+    workerProfile: { name: string } | null;
+    recruiterProfile: { name: string } | null;
+  } | null;
+};
+
+/**
+ * Fetches all user/guest feedbacks for the Admin Console.
+ */
+export async function getAdminFeedbacksList(): Promise<{
+  success: boolean;
+  data?: AdminFeedbackItem[];
+  error?: string;
+}> {
+  try {
+    const supabase = await createClient();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+
+    if (!user) {
+      return { success: false, error: "Unauthorized" };
+    }
+
+    const dbUser = await prisma.user.findUnique({
+      where: { id: user.id },
+      select: { role: true },
+    });
+
+    if (!dbUser || dbUser.role !== "ADMIN") {
+      return { success: false, error: "Forbidden" };
+    }
+
+    const feedbacks = await prisma.feedback.findMany({
+      orderBy: { createdAt: "desc" },
+      take: 200,
+      include: {
+        user: {
+          select: {
+            id: true,
+            email: true,
+            role: true,
+            workerProfile: { select: { name: true } },
+            recruiterProfile: { select: { name: true } },
+          },
+        },
+      },
+    });
+
+    return { success: true, data: feedbacks };
+  } catch (err) {
+    console.error("Failed to fetch admin feedbacks:", err);
+    return { success: false, error: "Failed to load feedbacks" };
   }
 }

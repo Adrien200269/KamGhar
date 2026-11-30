@@ -18,6 +18,7 @@ import {
   getAdminAuditLogs,
 } from "@/app/actions/admin";
 import { getAdminAdsList } from "@/app/actions/ads";
+import { getAdminFeedbacksList } from "@/app/actions/feedback";
 import AdminView from "./admin-view";
 import AdminClaimButton from "./admin-claim-button";
 
@@ -105,6 +106,7 @@ export default async function AdminPage() {
     analyticsRes,
     auditLogs,
     adsRes,
+    feedbacksRes,
   ] = await Promise.all([
     getAdminOverviewStats(),
     getAdminUsersList(),
@@ -117,6 +119,7 @@ export default async function AdminPage() {
     getMarketplaceFunnelAnalytics(),
     getAdminAuditLogs(),
     getAdminAdsList(),
+    getAdminFeedbacksList(),
   ]);
 
   const stats = statsRes.success && statsRes.data ? statsRes.data : {
@@ -135,6 +138,7 @@ export default async function AdminPage() {
   const heatmapData = heatmapRes.success && heatmapRes.data ? heatmapRes.data : { jobs: [], workers: [], hubs: [] };
   const analyticsData = analyticsRes.success && analyticsRes.data ? analyticsRes.data : null;
   const ads = adsRes.success && adsRes.data ? adsRes.data : [];
+  const feedbacks = feedbacksRes.success && feedbacksRes.data ? feedbacksRes.data : [];
 
   return (
     <AdminView
@@ -150,6 +154,7 @@ export default async function AdminPage() {
       analyticsData={analyticsData as any}
       auditLogs={auditLogs}
       ads={ads}
+      feedbacks={feedbacks}
     />
   );
 }
