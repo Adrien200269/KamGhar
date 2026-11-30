@@ -18,9 +18,12 @@ import {
   Briefcase,
   ShieldCheck,
   Settings,
+  MessageSquareHeart,
+  Sparkles,
 } from "lucide-react";
 import { useLanguage } from "@/components/language-provider";
 import { usePostJobModal } from "@/components/post-job-modal-provider";
+import FeedbackModal from "@/components/feedback-modal";
 
 interface JobsSidebarProps {
   user: {
@@ -48,6 +51,7 @@ export default function JobsSidebar({
   const { tx } = useLanguage();
   const { openPostJobModal } = usePostJobModal();
   const pathname = usePathname();
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
 
   const isWorker = user?.role === "WORKER";
   const displayName = user?.name || user?.email?.split("@")[0] || "Guest";
@@ -320,6 +324,18 @@ export default function JobsSidebar({
             <>
               <button
                 type="button"
+                onClick={() => {
+                  onCloseMobile();
+                  setFeedbackOpen(true);
+                }}
+                className="w-10 h-10 flex items-center justify-center rounded-xl bg-orange-500/10 hover:bg-orange-500/20 border border-orange-500/25 text-orange-600 dark:text-orange-400 transition-all cursor-pointer"
+                title={tx("Send Feedback", "सुझाव पठाउनुहोस्")}
+              >
+                <MessageSquareHeart className="w-4 h-4 shrink-0" />
+              </button>
+
+              <button
+                type="button"
                 onClick={onToggleCollapse}
                 className="hidden lg:flex w-10 h-10 items-center justify-center rounded-xl text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
                 title="Expand sidebar"
@@ -340,6 +356,21 @@ export default function JobsSidebar({
             </>
           ) : (
             <>
+              <button
+                type="button"
+                onClick={() => {
+                  onCloseMobile();
+                  setFeedbackOpen(true);
+                }}
+                className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-bold text-orange-700 dark:text-orange-300 bg-gradient-to-r from-orange-500/10 via-amber-500/10 to-orange-500/5 hover:from-orange-500/18 hover:to-amber-500/15 border border-orange-400/30 dark:border-orange-500/25 backdrop-blur-md transition-all cursor-pointer"
+              >
+                <span className="flex items-center gap-2.5">
+                  <MessageSquareHeart className="w-4 h-4 shrink-0 text-orange-600 dark:text-orange-400" />
+                  <span>{tx("Send Feedback", "सुझाव पठाउनुहोस्")}</span>
+                </span>
+                <Sparkles className="w-3.5 h-3.5 text-orange-500/80 shrink-0" />
+              </button>
+
               <button
                 type="button"
                 onClick={onToggleCollapse}
@@ -366,6 +397,12 @@ export default function JobsSidebar({
           )}
         </div>
       </aside>
+
+      <FeedbackModal
+        isOpen={feedbackOpen}
+        onClose={() => setFeedbackOpen(false)}
+        userEmail={user?.email}
+      />
     </>
   );
 }

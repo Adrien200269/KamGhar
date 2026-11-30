@@ -8,6 +8,7 @@ import ScrollProgress from "@/components/scroll-progress";
 import MacCursor from "@/components/mac-cursor";
 import PwaInstallBanner from "@/components/pwa-install-banner";
 import MobileBottomNav from "@/components/mobile-bottom-nav";
+import { Analytics } from "@vercel/analytics/next";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -61,6 +62,7 @@ export default function RootLayout({
             </PostJobModalProvider>
           </LanguageProvider>
         </ThemeProvider>
+        <Analytics />
       </body>
     </html>
   );

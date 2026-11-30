@@ -89,6 +89,7 @@ model User {
   conversationsAsUser2 Conversation[] @relation("ConversationUser2")
   notifications    Notification[]
   createdAds       Advertisement[]  @relation("AdminCreatedAds")
+  feedbacks        Feedback[]
 
   @@map("users")
 }
@@ -358,4 +359,28 @@ model Advertisement {
   @@index([isActive, audience])
   @@index([priority, createdAt])
   @@map("advertisements")
+}
+
+enum FeedbackCategory {
+  GENERAL
+  BUG
+  FEATURE
+  UX
+}
+
+model Feedback {
+  id        String           @id @default(uuid())
+  userId    String?
+  user      User?            @relation(fields: [userId], references: [id], onDelete: SetNull)
+  email     String?
+  category  FeedbackCategory @default(GENERAL)
+  rating    Int?
+  message   String
+  pageUrl   String?
+  createdAt DateTime         @default(now())
+
+  @@index([userId])
+  @@index([category])
+  @@index([createdAt])
+  @@map("feedbacks")
 }

@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import Link from "next/link";
 import Image from "next/image";
 import {
@@ -24,10 +25,12 @@ import {
   AlertCircle,
   Clock,
   Loader2,
+  MessageSquareHeart,
 } from "lucide-react";
 import { useLanguage } from "@/components/language-provider";
 import { usePostJobModal } from "@/components/post-job-modal-provider";
 import { getRemainingBoostInfo } from "@/lib/boost";
+import FeedbackModal from "@/components/feedback-modal";
 
 export type DashboardTab =
   | "overview"
@@ -94,6 +97,7 @@ export default function DashboardSidebar({
 }: DashboardSidebarProps) {
   const { tx } = useLanguage();
   const { openPostJobModal } = usePostJobModal();
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
   const isWorker = user.role === "WORKER";
   const profile = isWorker ? user.workerProfile : user.recruiterProfile;
   const displayName = profile?.name || user.email.split("@")[0];
@@ -659,6 +663,19 @@ export default function DashboardSidebar({
         >
           {collapsed ? (
             <>
+              {/* Feedback Trigger */}
+              <button
+                type="button"
+                onClick={() => {
+                  onCloseMobile();
+                  setFeedbackOpen(true);
+                }}
+                className="w-10 h-10 flex items-center justify-center rounded-xl bg-orange-500/10 hover:bg-orange-500/20 border border-orange-500/25 text-orange-600 dark:text-orange-400 transition-all cursor-pointer"
+                title={tx("Send Feedback", "सुझाव पठाउनुहोस्")}
+              >
+                <MessageSquareHeart className="w-4 h-4 shrink-0" />
+              </button>
+
               {/* Desktop Expand Toggle Button */}
               <button
                 type="button"
@@ -681,6 +698,22 @@ export default function DashboardSidebar({
             </>
           ) : (
             <>
+              {/* Feedback Trigger */}
+              <button
+                type="button"
+                onClick={() => {
+                  onCloseMobile();
+                  setFeedbackOpen(true);
+                }}
+                className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-bold text-orange-700 dark:text-orange-300 bg-gradient-to-r from-orange-500/10 via-amber-500/10 to-orange-500/5 hover:from-orange-500/18 hover:to-amber-500/15 border border-orange-400/30 dark:border-orange-500/25 backdrop-blur-md transition-all cursor-pointer"
+              >
+                <span className="flex items-center gap-2.5">
+                  <MessageSquareHeart className="w-4 h-4 shrink-0 text-orange-600 dark:text-orange-400" />
+                  <span>{tx("Send Feedback", "सुझाव पठाउनुहोस्")}</span>
+                </span>
+                <Sparkles className="w-3.5 h-3.5 text-orange-500/80 shrink-0" />
+              </button>
+
               {/* Desktop Collapse Button */}
               <button
                 type="button"
@@ -707,6 +740,12 @@ export default function DashboardSidebar({
           )}
         </div>
       </aside>
+
+      <FeedbackModal
+        isOpen={feedbackOpen}
+        onClose={() => setFeedbackOpen(false)}
+        userEmail={user.email}
+      />
     </>
   );
 }
