@@ -2496,22 +2496,44 @@ export default function AdminView({
                     <th className="py-3.5 px-4">{tx("KYC Status", "केवाइसी अवस्था")}</th>
                     <th className="py-3.5 px-4">{tx("Contact / Phone", "सम्पर्क / फोन")}</th>
                     <th className="py-3.5 px-4">{tx("Activity", "गतिविधि")}</th>
+                    <th className="py-3.5 px-4">{tx("Joined", "दर्ता मिति")}</th>
                     <th className="py-3.5 px-4 text-right">{tx("Actions", "कार्यहरू")}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
                   {filteredUsers.map((user) => {
                     const name = user.workerProfile?.name || user.recruiterProfile?.name || user.email.split("@")[0];
+                    const photoUrl = user.workerProfile?.profilePhotoUrl || user.recruiterProfile?.profilePhotoUrl || null;
                     const kycStatus = user.workerProfile?.kycStatus || user.recruiterProfile?.kycStatus || "UNVERIFIED";
                     const isFeatured = user.workerProfile?.isFeatured || false;
+                    const createdLabel = user.createdAt
+                      ? new Date(user.createdAt).toLocaleDateString("en-US", {
+                          month: "short",
+                          day: "numeric",
+                          year: "numeric",
+                        })
+                      : "—";
 
                     return (
                       <tr key={user.id} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/30 transition-colors">
                         <td className="py-3.5 px-4">
                           <div className="flex items-center gap-3">
-                            <div className="w-9 h-9 rounded-xl bg-orange-100 dark:bg-orange-950/70 text-orange-600 dark:text-orange-400 font-extrabold flex items-center justify-center text-xs flex-shrink-0">
-                              {name.charAt(0).toUpperCase()}
-                            </div>
+                            {photoUrl ? (
+                              <div className="w-9 h-9 rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 flex-shrink-0">
+                                <Image
+                                  src={photoUrl}
+                                  alt={name}
+                                  width={36}
+                                  height={36}
+                                  unoptimized
+                                  className="w-full h-full object-cover"
+                                />
+                              </div>
+                            ) : (
+                              <div className="w-9 h-9 rounded-xl bg-orange-100 dark:bg-orange-950/70 text-orange-600 dark:text-orange-400 font-extrabold flex items-center justify-center text-xs flex-shrink-0">
+                                {name.charAt(0).toUpperCase()}
+                              </div>
+                            )}
                             <div className="min-w-0">
                               <p className="font-extrabold text-slate-900 dark:text-white truncate flex items-center gap-1.5">
                                 <span>{name}</span>
@@ -2557,6 +2579,10 @@ export default function AdminView({
 
                         <td className="py-3.5 px-4 text-slate-600 dark:text-slate-400">
                           {user._count.postedJobs} jobs &bull; {user._count.applications} apps
+                        </td>
+
+                        <td className="py-3.5 px-4 text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                          {createdLabel}
                         </td>
 
                         <td className="py-3.5 px-4 text-right">
