@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import { prisma } from "@/lib/prisma";
 import { UserRole, JobStatus, UrgencyLevel, KycStatus, PaymentStatus, TransactionType, PaymentGateway } from "@prisma/client";
-import { createNotification } from "@/app/actions/notification";
+import { createNotification } from "@/lib/notifications-internal";
 
 export type AdminActionResult<T = unknown> = {
   success: boolean;
@@ -62,7 +62,7 @@ export async function getAdminCaller() {
   };
 }
 
-/* ── Allow authenticated user to claim ADMIN role (for dev/first operator) ── */
+/* ── Allow authorized operator / initial dev setup to claim ADMIN role ── */
 export async function claimAdminRole(): Promise<AdminActionResult<{ role: UserRole }>> {
   const supabase = await createClient();
   const { data: { user: authUser }, error } = await supabase.auth.getUser();
@@ -71,6 +71,30 @@ export async function claimAdminRole(): Promise<AdminActionResult<{ role: UserRo
   }
 
   try {
+    const allowedEmails = (process.env.ADMIN_EMAILS || "")
+      .split(",")
+      .map((e) => e.trim().toLowerCase())
+      .filter(Boolean);
+    const callerEmail = (authUser.email || "").toLowerCase();
+    const isAllowlisted = callerEmail.length > 0 && allowedEmails.includes(callerEmail);
+
+    if (process.env.NODE_ENV === "production") {
+      if (!isAllowlisted) {
+        return {
+          success: false,
+          error: "Admin access cannot be self-assigned in production. Contact an existing administrator.",
+        };
+      }
+    } else {
+      const existingAdmins = await prisma.user.count({ where: { role: "ADMIN" } });
+      if (existingAdmins > 0 && !isAllowlisted) {
+        return {
+          success: false,
+          error: "An admin account already exists. Ask an existing admin to promote your account or add your email to ADMIN_EMAILS.",
+        };
+      }
+    }
+
     const updated = await prisma.user.update({
       where: { id: authUser.id },
       data: { role: "ADMIN" },
@@ -180,22 +204,32 @@ export async function getAdminUsersList(params?: {
       whereClause.role = params.role;
     }
 
+    const andConditions: Record<string, unknown>[] = [];
+
     if (params?.search && params.search.trim()) {
       const q = params.search.trim();
-      whereClause.OR = [
-        { email: { contains: q, mode: "insensitive" } },
-        { phone: { contains: q, mode: "insensitive" } },
-        { workerProfile: { name: { contains: q, mode: "insensitive" } } },
-        { recruiterProfile: { name: { contains: q, mode: "insensitive" } } },
-        { recruiterProfile: { businessName: { contains: q, mode: "insensitive" } } },
-      ];
+      andConditions.push({
+        OR: [
+          { email: { contains: q, mode: "insensitive" } },
+          { phone: { contains: q, mode: "insensitive" } },
+          { workerProfile: { name: { contains: q, mode: "insensitive" } } },
+          { recruiterProfile: { name: { contains: q, mode: "insensitive" } } },
+          { recruiterProfile: { businessName: { contains: q, mode: "insensitive" } } },
+        ],
+      });
     }
 
     if (params?.kycStatus && params.kycStatus !== "ALL") {
-      whereClause.OR = [
-        { workerProfile: { kycStatus: params.kycStatus } },
-        { recruiterProfile: { kycStatus: params.kycStatus } },
-      ];
+      andConditions.push({
+        OR: [
+          { workerProfile: { kycStatus: params.kycStatus } },
+          { recruiterProfile: { kycStatus: params.kycStatus } },
+        ],
+      });
+    }
+
+    if (andConditions.length > 0) {
+      whereClause.AND = andConditions;
     }
 
     const users = await prisma.user.findMany({
@@ -322,11 +356,51 @@ export async function deleteUserByAdmin(targetUserId: string): Promise<AdminActi
   }
 
   try {
-    await prisma.user.delete({
-      where: { id: targetUserId },
+    await prisma.$transaction(async (tx) => {
+      const authoredReviews = await tx.review.findMany({
+        where: { authorId: targetUserId },
+        select: { targetUserId: true },
+      });
+      const affectedWorkerIds = Array.from(
+        new Set(authoredReviews.map((r) => r.targetUserId).filter((id) => id !== targetUserId))
+      );
+
+      await tx.user.delete({
+        where: { id: targetUserId },
+      });
+
+      for (const workerId of affectedWorkerIds) {
+        const remaining = await tx.review.findMany({
+          where: { targetUserId: workerId },
+          select: { rating: true },
+        });
+        const reviewCount = remaining.length;
+        const avgRating =
+          reviewCount > 0
+            ? Number((remaining.reduce((sum, r) => sum + r.rating, 0) / reviewCount).toFixed(1))
+            : 0;
+        await tx.workerProfile.updateMany({
+          where: { userId: workerId },
+          data: { rating: avgRating, reviewCount },
+        });
+      }
     });
 
+    // Also remove user from Supabase Auth if service role key is configured so old tokens/OAuth cannot recreate the row
+    const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    if (serviceKey && supabaseUrl) {
+      await fetch(`${supabaseUrl.replace(/\/+$/, "")}/auth/v1/admin/users/${encodeURIComponent(targetUserId)}`, {
+        method: "DELETE",
+        headers: {
+          apikey: serviceKey,
+          Authorization: `Bearer ${serviceKey}`,
+        },
+      }).catch(() => {});
+    }
+
     revalidatePath("/admin");
+    revalidatePath("/workers");
     return { success: true };
   } catch (err) {
     const msg = err instanceof Error ? err.message : "Failed to delete user";
@@ -499,24 +573,49 @@ export async function deleteJobByAdmin(jobId: string): Promise<AdminActionResult
       select: { title: true, recruiterId: true },
     });
 
-    if (job) {
-      await createNotification({
-        userId: job.recruiterId,
-        type: "SYSTEM",
-        title: "Job Listing Removed",
-        titleNe: "कामको विज्ञापन हटाइयो",
-        message: `Your job posting "${job.title}" was removed by platform moderators for policy compliance.`,
-        messageNe: `तपाईंको कामको विज्ञापन "${job.title}" नीति नियमका कारण हटाइएको छ।`,
-        link: "/dashboard",
-      });
+    if (!job) {
+      return { success: false, error: "Job listing not found." };
     }
 
     await prisma.$transaction(async (tx) => {
+      const affectedReviews = await tx.review.findMany({
+        where: { jobId },
+        select: { targetUserId: true },
+      });
+      const affectedWorkerIds = Array.from(new Set(affectedReviews.map((r) => r.targetUserId)));
+
       await tx.application.deleteMany({ where: { jobId } });
       await tx.review.deleteMany({ where: { jobId } });
+
+      for (const workerId of affectedWorkerIds) {
+        const remaining = await tx.review.findMany({
+          where: { targetUserId: workerId },
+          select: { rating: true },
+        });
+        const reviewCount = remaining.length;
+        const avgRating =
+          reviewCount > 0
+            ? Number((remaining.reduce((sum, r) => sum + r.rating, 0) / reviewCount).toFixed(1))
+            : 0;
+        await tx.workerProfile.updateMany({
+          where: { userId: workerId },
+          data: { rating: avgRating, reviewCount },
+        });
+      }
+
       await tx.conversation.updateMany({ where: { jobId }, data: { jobId: null } });
       await tx.transaction.updateMany({ where: { jobId }, data: { jobId: null } });
       await tx.job.delete({ where: { id: jobId } });
+    });
+
+    await createNotification({
+      userId: job.recruiterId,
+      type: "SYSTEM",
+      title: "Job Listing Removed",
+      titleNe: "कामको विज्ञापन हटाइयो",
+      message: `Your job posting "${job.title}" was removed by platform moderators for policy compliance.`,
+      messageNe: `तपाईंको कामको विज्ञापन "${job.title}" नीति नियमका कारण हटाइएको छ।`,
+      link: "/dashboard",
     });
 
     revalidatePath("/admin");
@@ -772,70 +871,126 @@ export async function updateTransactionStatusByAdmin(
   }
 
   try {
-    const tx = await prisma.transaction.findUnique({
+    const existingTx = await prisma.transaction.findUnique({
       where: { id: transactionId },
       include: {
-        user: true,
+        user: { include: { workerProfile: true } },
         job: true,
       },
     });
 
-    if (!tx) return { success: false, error: "Transaction not found" };
+    if (!existingTx) return { success: false, error: "Transaction not found" };
+    if (existingTx.status === newStatus) {
+      return { success: true, data: existingTx };
+    }
 
-    const updatedTx = await prisma.transaction.update({
-      where: { id: transactionId },
-      data: { status: newStatus },
+    if (newStatus === "COMPLETED" && existingTx.type === "FEATURE_PROFILE" && !existingTx.user.workerProfile) {
+      return { success: false, error: "Target user does not have a worker profile to feature." };
+    }
+
+    const safeDays = Math.max(1, Math.min(365, Math.round(durationDays)));
+    const additionalMs = safeDays * 24 * 60 * 60 * 1000;
+
+    const updatedTx = await prisma.$transaction(async (db) => {
+      const txRow = await db.transaction.update({
+        where: { id: transactionId },
+        data: { status: newStatus },
+      });
+
+      if (newStatus === "COMPLETED") {
+        if (existingTx.type === "BOOST_JOB" && existingTx.jobId && existingTx.job) {
+          const currentExpiry = existingTx.job.boostedUntil
+            ? new Date(existingTx.job.boostedUntil).getTime()
+            : 0;
+          const baseTime = currentExpiry > Date.now() ? currentExpiry : Date.now();
+          await db.job.update({
+            where: { id: existingTx.jobId },
+            data: {
+              isBoosted: true,
+              boostedUntil: new Date(baseTime + additionalMs),
+            },
+          });
+        } else if (existingTx.type === "FEATURE_PROFILE" && existingTx.user.workerProfile) {
+          const currentExpiry = existingTx.user.workerProfile.featuredUntil
+            ? new Date(existingTx.user.workerProfile.featuredUntil).getTime()
+            : 0;
+          const baseTime = currentExpiry > Date.now() ? currentExpiry : Date.now();
+          await db.workerProfile.update({
+            where: { userId: existingTx.userId },
+            data: {
+              isFeatured: true,
+              featuredUntil: new Date(baseTime + additionalMs),
+            },
+          });
+        }
+      } else if (existingTx.status === "COMPLETED") {
+        // Reverting a previously completed transaction: revoke benefit unless another completed tx exists
+        if (existingTx.type === "BOOST_JOB" && existingTx.jobId) {
+          const otherCompleted = await db.transaction.count({
+            where: {
+              id: { not: existingTx.id },
+              jobId: existingTx.jobId,
+              type: "BOOST_JOB",
+              status: "COMPLETED",
+            },
+          });
+          if (otherCompleted === 0) {
+            await db.job.update({
+              where: { id: existingTx.jobId },
+              data: { isBoosted: false, boostedUntil: null },
+            });
+          }
+        } else if (existingTx.type === "FEATURE_PROFILE" && existingTx.user.workerProfile) {
+          const otherCompleted = await db.transaction.count({
+            where: {
+              id: { not: existingTx.id },
+              userId: existingTx.userId,
+              type: "FEATURE_PROFILE",
+              status: "COMPLETED",
+            },
+          });
+          if (otherCompleted === 0) {
+            await db.workerProfile.update({
+              where: { userId: existingTx.userId },
+              data: { isFeatured: false, featuredUntil: null },
+            });
+          }
+        }
+      }
+
+      return txRow;
     });
 
-    // If marked COMPLETED, activate the benefit automatically!
     if (newStatus === "COMPLETED") {
-      const untilDate = new Date(Date.now() + durationDays * 24 * 60 * 60 * 1000);
-
-      if (tx.type === "BOOST_JOB" && tx.jobId) {
-        await prisma.job.update({
-          where: { id: tx.jobId },
-          data: {
-            isBoosted: true,
-            boostedUntil: untilDate,
-          },
-        });
-
+      if (existingTx.type === "BOOST_JOB" && existingTx.jobId) {
         await createNotification({
-          userId: tx.userId,
+          userId: existingTx.userId,
           type: "SYSTEM",
           title: "Payment Approved: Job Boost Activated! 🚀",
           titleNe: "भुक्तानी स्वीकृत: कामको बूस्ट सक्रिय! 🚀",
-          message: `Your payment of Rs. ${tx.amount} has been verified. Your job "${tx.job?.title || "Listing"}" is now boosted for ${durationDays} days!`,
-          messageNe: `तपाईंको रु. ${tx.amount} को भुक्तानी प्रमाणित भयो। तपाईंको विज्ञापन ${durationDays} दिनका लागि बूस्ट गरिएको छ!`,
+          message: `Your payment of Rs. ${existingTx.amount} has been verified. Your job "${existingTx.job?.title || "Listing"}" is now boosted for ${safeDays} days!`,
+          messageNe: `तपाईंको रु. ${existingTx.amount} को भुक्तानी प्रमाणित भयो। तपाईंको विज्ञापन ${safeDays} दिनका लागि बूस्ट गरिएको छ!`,
           link: "/jobs",
         });
-      } else if (tx.type === "FEATURE_PROFILE") {
-        await prisma.workerProfile.update({
-          where: { userId: tx.userId },
-          data: {
-            isFeatured: true,
-            featuredUntil: untilDate,
-          },
-        });
-
+      } else if (existingTx.type === "FEATURE_PROFILE") {
         await createNotification({
-          userId: tx.userId,
+          userId: existingTx.userId,
           type: "SYSTEM",
           title: "Payment Approved: Profile Featured! ⭐",
           titleNe: "भुक्तानी स्वीकृत: प्रोफाइल फिचर्ड भयो! ⭐",
-          message: `Your payment of Rs. ${tx.amount} has been verified. Your profile is now featured at the top of worker searches for ${durationDays} days!`,
-          messageNe: `तपाईंको रु. ${tx.amount} को भुक्तानी प्रमाणित भयो। तपाईंको प्रोफाइल ${durationDays} दिनका लागि फिचर्ड भएको छ!`,
+          message: `Your payment of Rs. ${existingTx.amount} has been verified. Your profile is now featured at the top of worker searches for ${safeDays} days!`,
+          messageNe: `तपाईंको रु. ${existingTx.amount} को भुक्तानी प्रमाणित भयो। तपाईंको प्रोफाइल ${safeDays} दिनका लागि फिचर्ड भएको छ!`,
           link: "/workers",
         });
       }
     } else if (newStatus === "FAILED") {
       await createNotification({
-        userId: tx.userId,
+        userId: existingTx.userId,
         type: "SYSTEM",
         title: "Payment Unsuccessful / Declined",
         titleNe: "भुक्तानी असफल भयो",
-        message: `Your payment transaction of Rs. ${tx.amount} (${tx.gateway}) could not be verified by operators.`,
-        messageNe: `तपाईंको रु. ${tx.amount} (${tx.gateway}) को भुक्तानी प्रमाणित हुन सकेन।`,
+        message: `Your payment transaction of Rs. ${existingTx.amount} (${existingTx.gateway}) could not be verified by operators.`,
+        messageNe: `तपाईंको रु. ${existingTx.amount} (${existingTx.gateway}) को भुक्तानी प्रमाणित हुन सकेन।`,
         link: "/dashboard",
       });
     }
@@ -843,6 +998,7 @@ export async function updateTransactionStatusByAdmin(
     revalidatePath("/admin");
     revalidatePath("/jobs");
     revalidatePath("/workers");
+    revalidatePath("/dashboard");
     return { success: true, data: updatedTx };
   } catch (err) {
     const msg = err instanceof Error ? err.message : "Failed to update transaction";
@@ -866,35 +1022,46 @@ export async function createManualTransactionByAdmin(data: {
   }
 
   try {
-    const created = await prisma.transaction.create({
-      data: {
-        userId: data.userId,
-        type: data.type,
-        amount: data.amount,
-        gateway: data.gateway,
-        gatewayRef: data.gatewayRef || `MANUAL-${Date.now().toString(36).toUpperCase()}`,
-        status: data.status,
-        jobId: data.jobId || null,
-        metadata: { createdByAdminId: admin.id },
-      },
-    });
-
-    if (data.status === "COMPLETED") {
-      const days = data.durationDays || 7;
-      const untilDate = new Date(Date.now() + days * 24 * 60 * 60 * 1000);
-
-      if (data.type === "BOOST_JOB" && data.jobId) {
-        await prisma.job.update({
-          where: { id: data.jobId },
-          data: { isBoosted: true, boostedUntil: untilDate },
-        });
-      } else if (data.type === "FEATURE_PROFILE") {
-        await prisma.workerProfile.update({
-          where: { userId: data.userId },
-          data: { isFeatured: true, featuredUntil: untilDate },
-        });
+    if (data.status === "COMPLETED" && data.type === "FEATURE_PROFILE") {
+      const worker = await prisma.workerProfile.findUnique({ where: { userId: data.userId } });
+      if (!worker) {
+        return { success: false, error: "Target user does not have a worker profile." };
       }
     }
+
+    const created = await prisma.$transaction(async (db) => {
+      const txRow = await db.transaction.create({
+        data: {
+          userId: data.userId,
+          type: data.type,
+          amount: data.amount,
+          gateway: data.gateway,
+          gatewayRef: data.gatewayRef || `MANUAL-${Date.now().toString(36).toUpperCase()}`,
+          status: data.status,
+          jobId: data.jobId || null,
+          metadata: { createdByAdminId: admin.id },
+        },
+      });
+
+      if (data.status === "COMPLETED") {
+        const days = Math.max(1, Math.min(365, Math.round(data.durationDays || 7)));
+        const untilDate = new Date(Date.now() + days * 24 * 60 * 60 * 1000);
+
+        if (data.type === "BOOST_JOB" && data.jobId) {
+          await db.job.update({
+            where: { id: data.jobId },
+            data: { isBoosted: true, boostedUntil: untilDate },
+          });
+        } else if (data.type === "FEATURE_PROFILE") {
+          await db.workerProfile.update({
+            where: { userId: data.userId },
+            data: { isFeatured: true, featuredUntil: untilDate },
+          });
+        }
+      }
+
+      return txRow;
+    });
 
     revalidatePath("/admin");
     revalidatePath("/jobs");
@@ -917,6 +1084,14 @@ export async function toggleWorkerFeaturedByAdmin(
   }
 
   try {
+    const worker = await prisma.workerProfile.findUnique({
+      where: { userId: workerUserId },
+      select: { id: true },
+    });
+    if (!worker) {
+      return { success: false, error: "Worker profile not found for this user." };
+    }
+
     const featuredUntil = isFeatured ? new Date(Date.now() + days * 24 * 60 * 60 * 1000) : null;
 
     await prisma.workerProfile.update({
@@ -965,7 +1140,10 @@ declare global {
 
 export async function recordAuditLog(action: string, target: string, details?: string) {
   const admin = await getAdminCaller();
-  const adminEmail = admin?.email || "system@kamghar.np";
+  if (!admin || admin.role !== "ADMIN") {
+    return null;
+  }
+  const adminEmail = admin.email;
   
   if (!global.__kamghar_audit_logs) {
     global.__kamghar_audit_logs = [
@@ -997,6 +1175,11 @@ export async function recordAuditLog(action: string, target: string, details?: s
 }
 
 export async function getAdminAuditLogs(): Promise<AuditLogEntry[]> {
+  const admin = await getAdminCaller();
+  if (!admin || admin.role !== "ADMIN") {
+    return [];
+  }
+
   if (!global.__kamghar_audit_logs) {
     global.__kamghar_audit_logs = [
       {

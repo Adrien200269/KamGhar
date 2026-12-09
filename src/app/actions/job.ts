@@ -1,10 +1,19 @@
 "use server";
 
+import { Prisma } from "@prisma/client";
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import { prisma } from "@/lib/prisma";
-import { CreateJobSchema, JobStatusSchema } from "@/lib/validations";
+import { CreateJobSchema, JobStatusSchema, CreateApplicationSchema } from "@/lib/validations";
 import { sendHiredEmail } from "@/lib/email";
+import { NEPAL_DISTRICTS } from "@/lib/constants";
+
+function resolveDistrictFromAddress(address?: string | null): string {
+  if (!address) return "Kathmandu";
+  const lower = address.toLowerCase();
+  const matched = NEPAL_DISTRICTS.find((d) => lower.includes(d.toLowerCase()));
+  return matched || "Kathmandu";
+}
 
 export type JobActionResult = {
   success: boolean;
@@ -45,9 +54,9 @@ export async function dispatchUrgentBroadcastForJob(job: {
     return dist <= 5;
   });
 
-  for (const w of matchedWorkers.slice(0, 10)) {
-    prisma.notification
-      .create({
+  await Promise.allSettled(
+    matchedWorkers.slice(0, 10).map((w) =>
+      prisma.notification.create({
         data: {
           userId: w.userId,
           type: "URGENT_BROADCAST",
@@ -59,8 +68,8 @@ export async function dispatchUrgentBroadcastForJob(job: {
           isRead: false,
         },
       })
-      .catch(() => {});
-  }
+    )
+  );
 
   return matchedWorkers.length;
 }
@@ -97,7 +106,7 @@ export async function getPostJobEligibility(): Promise<PostJobEligibility> {
 
     return {
       status: "ALLOWED",
-      defaultDistrict: dbUser?.recruiterProfile?.address || "Kathmandu",
+      defaultDistrict: resolveDistrictFromAddress(dbUser?.recruiterProfile?.address),
     };
   } catch {
     return { status: "ALLOWED", defaultDistrict: "Kathmandu" };
@@ -221,12 +230,33 @@ export async function updateJobStatus(
     if (!job) return { success: false, error: "Job not found" };
     if (job.recruiterId !== user.id) return { success: false, error: "Not authorized to edit this job" };
 
-    await prisma.job.update({
-      where: { id: jobId },
-      data: { status: parseResult.data },
+    const newStatus = parseResult.data;
+    const allowedTransitions: Record<string, string[]> = {
+      OPEN: ["OPEN", "MATCHED", "COMPLETED", "CLOSED"],
+      MATCHED: ["OPEN", "MATCHED", "COMPLETED", "CLOSED"],
+      COMPLETED: ["COMPLETED", "CLOSED"],
+      CLOSED: ["CLOSED", "OPEN"],
+    };
+    if (!allowedTransitions[job.status]?.includes(newStatus)) {
+      return { success: false, error: `Cannot change job status from ${job.status} to ${newStatus}.` };
+    }
+
+    await prisma.$transaction(async (db) => {
+      await db.job.update({
+        where: { id: jobId },
+        data: { status: newStatus },
+      });
+      if (newStatus === "COMPLETED") {
+        await db.application.updateMany({
+          where: { jobId, status: "ACCEPTED" },
+          data: { status: "COMPLETED" },
+        });
+      }
     });
 
     revalidatePath("/dashboard");
+    revalidatePath("/jobs");
+    revalidatePath(`/jobs/${jobId}`);
     return { success: true };
   } catch {
     return { success: false, error: "Failed to update job status" };
@@ -269,6 +299,13 @@ export async function deleteJob(jobId: string): Promise<JobActionResult> {
 
     // Safely delete or disassociate relations within a transaction
     await prisma.$transaction(async (tx) => {
+      // Collect worker IDs whose reviews will be removed so ratings stay accurate
+      const affectedReviews = await tx.review.findMany({
+        where: { jobId },
+        select: { targetUserId: true },
+      });
+      const affectedWorkerIds = Array.from(new Set(affectedReviews.map((r) => r.targetUserId)));
+
       // 1. Delete associated applications
       await tx.application.deleteMany({
         where: { jobId },
@@ -278,6 +315,23 @@ export async function deleteJob(jobId: string): Promise<JobActionResult> {
       await tx.review.deleteMany({
         where: { jobId },
       });
+
+      // Recalculate rating & reviewCount for affected workers
+      for (const workerId of affectedWorkerIds) {
+        const remaining = await tx.review.findMany({
+          where: { targetUserId: workerId },
+          select: { rating: true },
+        });
+        const reviewCount = remaining.length;
+        const avgRating =
+          reviewCount > 0
+            ? Number((remaining.reduce((sum, r) => sum + r.rating, 0) / reviewCount).toFixed(1))
+            : 0;
+        await tx.workerProfile.updateMany({
+          where: { userId: workerId },
+          data: { rating: avgRating, reviewCount },
+        });
+      }
 
       // 3. Clear jobId from conversations
       await tx.conversation.updateMany({
@@ -349,18 +403,43 @@ export async function updateApplicationStatus(
       return { success: false, error: "You can only manage applicants for your own jobs." };
     }
 
-    await prisma.application.update({
-      where: { id: applicationId },
-      data: { status },
-    });
+    if (application.job.status === "COMPLETED" || application.job.status === "CLOSED") {
+      return { success: false, error: "Cannot change applications on a completed or closed job." };
+    }
 
-    if (status === "ACCEPTED") {
-      if (application.job.status === "OPEN") {
-        await prisma.job.update({
+    if (application.status === "COMPLETED") {
+      return { success: false, error: "Completed applications cannot be modified." };
+    }
+
+    await prisma.$transaction(async (db) => {
+      await db.application.update({
+        where: { id: applicationId },
+        data: { status },
+      });
+
+      if (status === "ACCEPTED" && application.job.status === "OPEN") {
+        await db.job.update({
           where: { id: application.jobId },
           data: { status: "MATCHED" },
         });
+      } else if (status === "DECLINED" && application.job.status === "MATCHED") {
+        const remainingAccepted = await db.application.count({
+          where: {
+            jobId: application.jobId,
+            status: "ACCEPTED",
+            id: { not: applicationId },
+          },
+        });
+        if (remainingAccepted === 0) {
+          await db.job.update({
+            where: { id: application.jobId },
+            data: { status: "OPEN" },
+          });
+        }
       }
+    });
+
+    if (status === "ACCEPTED") {
 
       // Auto-dispatch hire notification email to worker's Gmail
       try {
@@ -385,8 +464,8 @@ export async function updateApplicationStatus(
         console.error("Non-blocking error dispatching hire email:", mailError);
       }
 
-      // In-app Notification for worker
-      prisma.notification
+      // In-app Notification for worker (awaited for serverless reliability)
+      await prisma.notification
         .create({
           data: {
             userId: application.workerId,
@@ -401,7 +480,7 @@ export async function updateApplicationStatus(
         })
         .catch(() => {});
     } else if (status === "DECLINED") {
-      prisma.notification
+      await prisma.notification
         .create({
           data: {
             userId: application.workerId,
@@ -418,6 +497,8 @@ export async function updateApplicationStatus(
     }
 
     revalidatePath("/dashboard");
+    revalidatePath("/jobs");
+    revalidatePath(`/jobs/${application.jobId}`);
     return { success: true };
   } catch (err) {
     console.error("Update application status error:", err);
@@ -434,7 +515,7 @@ export async function getJobs(filters?: {
   urgency?: string;
   sort?: string;
 }) {
-  const where: any = {
+  const where: Prisma.JobWhereInput = {
     status: "OPEN",
   };
 
@@ -443,7 +524,7 @@ export async function getJobs(filters?: {
   }
 
   if (filters?.urgency && filters.urgency !== "ALL") {
-    where.urgency = filters.urgency;
+    where.urgency = filters.urgency as Prisma.EnumUrgencyLevelFilter<"Job">;
   }
 
   if (filters?.district && filters.district !== "ALL") {
@@ -462,12 +543,15 @@ export async function getJobs(filters?: {
     ];
   }
 
-  let orderBy: any = { createdAt: "desc" };
+  let orderBy: Prisma.JobOrderByWithRelationInput = { createdAt: "desc" };
   if (filters?.sort === "budget_high") {
     orderBy = { budget: "desc" };
   } else if (filters?.sort === "budget_low") {
     orderBy = { budget: "asc" };
   }
+
+  const supabase = await createClient();
+  const { data: { user } } = await supabase.auth.getUser();
 
   try {
     const jobs = await prisma.job.findMany({
@@ -477,7 +561,6 @@ export async function getJobs(filters?: {
         recruiter: {
           select: {
             id: true,
-            email: true,
             recruiterProfile: {
               select: {
                 name: true,
@@ -496,7 +579,31 @@ export async function getJobs(filters?: {
       },
     });
 
-    return jobs;
+    const nowMs = Date.now();
+    const sanitized = jobs.map((job) => {
+      const boostActive =
+        job.isBoosted &&
+        !!job.boostedUntil &&
+        new Date(job.boostedUntil).getTime() > nowMs;
+      return {
+        ...job,
+        isBoosted: boostActive,
+        recruiter: {
+          ...job.recruiter,
+          email: "",
+        },
+        applications: job.applications.map((a) => ({
+          id: a.id,
+          workerId: user && a.workerId === user.id ? a.workerId : "",
+        })),
+      };
+    });
+
+    if (!filters?.sort || filters.sort === "newest") {
+      sanitized.sort((a, b) => Number(b.isBoosted) - Number(a.isBoosted));
+    }
+
+    return sanitized;
   } catch (err) {
     console.error("Failed to fetch jobs:", err);
     return [];
@@ -510,6 +617,14 @@ export async function applyToJob(input: {
   proposedRate?: number | null;
   audioUrl?: string | null;
 }): Promise<JobActionResult> {
+  const parseResult = CreateApplicationSchema.safeParse(input);
+  if (!parseResult.success) {
+    return {
+      success: false,
+      error: parseResult.error.issues[0]?.message || "Invalid application input.",
+    };
+  }
+
   const supabase = await createClient();
   const { data: { user }, error: authError } = await supabase.auth.getUser();
 
@@ -517,7 +632,7 @@ export async function applyToJob(input: {
     return { success: false, error: "Please log in to apply for this job." };
   }
 
-  const { jobId, coverNote, proposedRate, audioUrl } = input;
+  const { jobId, coverNote, proposedRate, audioUrl } = parseResult.data;
 
   try {
     // Run pre-checks concurrently to minimize round-trips
@@ -544,10 +659,10 @@ export async function applyToJob(input: {
       return { success: false, error: "Job not found." };
     }
 
-    if (dbUser?.role === "RECRUITER") {
+    if (dbUser && dbUser.role !== "WORKER") {
       return {
         success: false,
-        error: "Recruiter accounts cannot apply for jobs. Only worker accounts can apply.",
+        error: "Only worker accounts can apply for jobs.",
       };
     }
 
@@ -590,8 +705,8 @@ export async function applyToJob(input: {
       },
     });
 
-    // Notify recruiter of new applicant (non-blocking)
-    prisma.notification
+    // Notify recruiter of new applicant (awaited for serverless reliability)
+    await prisma.notification
       .create({
         data: {
           userId: job.recruiterId,
@@ -618,18 +733,14 @@ export async function applyToJob(input: {
 }
 
 /* ── Get Applied Job IDs for Current User ──────────────────── */
-export async function getAppliedJobIds(userId?: string): Promise<string[]> {
-  let targetId = userId;
-  if (!targetId) {
-    const supabase = await createClient();
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user) return [];
-    targetId = user.id;
-  }
+export async function getAppliedJobIds(): Promise<string[]> {
+  const supabase = await createClient();
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) return [];
 
   try {
     const applications = await prisma.application.findMany({
-      where: { workerId: targetId },
+      where: { workerId: user.id },
       select: { jobId: true },
     });
     return applications.map((a) => a.jobId);
@@ -807,8 +918,52 @@ export async function getJobById(jobId: string) {
         })
       : null;
 
+    const boostActive =
+      job.isBoosted &&
+      !!job.boostedUntil &&
+      new Date(job.boostedUntil).getTime() > Date.now();
+
+    const sanitizedJob = {
+      ...job,
+      isBoosted: boostActive,
+      recruiter: {
+        ...job.recruiter,
+        email: isOwner ? job.recruiter.email : "",
+        phone: user ? job.recruiter.phone : null,
+      },
+      applications: job.applications.map((app) =>
+        isOwner || (user && app.workerId === user.id)
+          ? {
+              ...app,
+              worker: {
+                ...app.worker,
+                email: isOwner ? app.worker.email : "",
+              },
+            }
+          : {
+              id: app.id,
+              workerId: "",
+              status: "APPLIED" as const,
+              proposedRate: null,
+              createdAt: app.createdAt,
+              worker: {
+                id: "",
+                email: "",
+                workerProfile: null,
+              },
+            }
+      ),
+      reviews: job.reviews.map((rev) => ({
+        ...rev,
+        author: {
+          ...rev.author,
+          email: "",
+        },
+      })),
+    };
+
     return {
-      job,
+      job: sanitizedJob,
       hasApplied,
       isOwner,
       currentUserId: user?.id || null,
@@ -842,6 +997,10 @@ export async function requestDirectHire(input: {
     return { success: false, error: "You cannot hire yourself." };
   }
 
+  if (input.budget !== undefined && (!Number.isFinite(input.budget) || input.budget <= 0)) {
+    return { success: false, error: "Offer budget must be a positive amount." };
+  }
+
   try {
     const caller = await prisma.user.findUnique({
       where: { id: user.id },
@@ -866,19 +1025,47 @@ export async function requestDirectHire(input: {
     }
 
     let targetJobId = input.jobId;
+    let targetJobTitle = input.title?.trim() || "Gig Work";
 
-    if (!targetJobId) {
-      if (!input.title || !input.category) {
+    if (targetJobId) {
+      const existingJob = await prisma.job.findUnique({
+        where: { id: targetJobId },
+        select: { id: true, recruiterId: true, status: true, title: true },
+      });
+      if (!existingJob || existingJob.recruiterId !== user.id) {
+        return { success: false, error: "Job listing not found or unauthorized." };
+      }
+      if (existingJob.status !== "OPEN") {
+        return { success: false, error: "You can only send direct hire offers for OPEN jobs." };
+      }
+      targetJobTitle = existingJob.title;
+    } else {
+      if (!input.title?.trim() || !input.category?.trim()) {
         return { success: false, error: "Please provide a job title and category." };
       }
 
-      // Ensure recruiter profile exists
+      // Ensure User and RecruiterProfile exist
       let dbUser = await prisma.user.findUnique({
         where: { id: user.id },
         include: { recruiterProfile: true },
       });
 
-      if (!dbUser?.recruiterProfile) {
+      if (!dbUser) {
+        dbUser = await prisma.user.create({
+          data: {
+            id: user.id,
+            email: user.email!,
+            role: "RECRUITER",
+            recruiterProfile: {
+              create: {
+                name: user.user_metadata?.name || user.email?.split("@")[0] || "Recruiter",
+                address: input.address || "Kathmandu",
+              },
+            },
+          },
+          include: { recruiterProfile: true },
+        });
+      } else if (!dbUser.recruiterProfile) {
         await prisma.recruiterProfile.create({
           data: {
             userId: user.id,
@@ -909,7 +1096,7 @@ export async function requestDirectHire(input: {
       targetJobId = newJob.id;
     }
 
-    // Create or update application for this worker
+    // Create or reopen application for this worker
     const existingApp = await prisma.application.findUnique({
       where: {
         jobId_workerId: {
@@ -919,7 +1106,22 @@ export async function requestDirectHire(input: {
       },
     });
 
-    if (!existingApp) {
+    if (existingApp) {
+      if (existingApp.status !== "DECLINED") {
+        return {
+          success: false,
+          error: "A hire offer or application already exists between this worker and job.",
+        };
+      }
+      await prisma.application.update({
+        where: { id: existingApp.id },
+        data: {
+          status: "APPLIED",
+          proposedRate: input.budget || existingApp.proposedRate,
+          coverNote: `Direct gig offer from ${user.user_metadata?.name || user.email?.split("@")[0]}`,
+        },
+      });
+    } else {
       await prisma.application.create({
         data: {
           jobId: targetJobId,
@@ -938,8 +1140,8 @@ export async function requestDirectHire(input: {
         type: "JOB_APPLICATION",
         title: "⚡ Direct Gig Offer Received!",
         titleNe: "⚡ प्रत्यक्ष कामको प्रस्ताव प्राप्त भयो!",
-        message: `A recruiter has sent you a direct booking request for "${input.title || "Gig Work"}" (Rs. ${input.budget || "Negotiable"}).`,
-        messageNe: `तपाईंलाई "${input.title || "काम"}" को लागि प्रत्यक्ष प्रस्ताव आएको छ (रु. ${input.budget || "सहमति अनुसार"})।`,
+        message: `A recruiter has sent you a direct booking request for "${targetJobTitle}" (Rs. ${input.budget || "Negotiable"}).`,
+        messageNe: `तपाईंलाई "${targetJobTitle}" को लागि प्रत्यक्ष प्रस्ताव आएको छ (रु. ${input.budget || "सहमति अनुसार"})।`,
         link: "/dashboard",
         isRead: false,
       },

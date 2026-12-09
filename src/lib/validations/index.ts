@@ -102,6 +102,7 @@ export const CreateApplicationSchema = z.object({
   jobId: z.string().uuid("Invalid job ID"),
   coverNote: z.string().max(1000, "Note cannot exceed 1000 characters").optional().nullable(),
   proposedRate: z.number().positive("Proposed rate must be positive").optional().nullable(),
+  audioUrl: z.string().max(5_000_000, "Voice note payload is too large").optional().nullable(),
 });
 
 export const CreateReviewSchema = z.object({

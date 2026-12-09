@@ -21,8 +21,8 @@ export default function MacCursor() {
   useEffect(() => {
     // Detect touch-only screens (mobile/tablets) to not run unnecessary desktop cursor effects
     if (window.matchMedia("(pointer: coarse)").matches) {
-      setIsTouchDevice(true);
-      return;
+      const timer = setTimeout(() => setIsTouchDevice(true), 0);
+      return () => clearTimeout(timer);
     }
 
     let nextRippleId = 0;

@@ -56,34 +56,74 @@ export async function getOrCreateConversation(
 
   // Consistent ordering of user IDs to respect unique constraint
   const [user1Id, user2Id] = [user.id, targetUserId].sort();
+  const normalizedJobId = jobId || null;
 
-  // 1. Fast find existing conversation and its initial messages in ONE query
+  if (normalizedJobId) {
+    const job = await prisma.job.findUnique({
+      where: { id: normalizedJobId },
+      select: {
+        recruiterId: true,
+        applications: {
+          where: { workerId: { in: [user.id, targetUserId] } },
+          select: { id: true },
+        },
+      },
+    });
+    const isPartyToJob =
+      job &&
+      (job.recruiterId === user.id ||
+        job.recruiterId === targetUserId ||
+        job.applications.length > 0);
+    if (!isPartyToJob) {
+      throw new Error("Invalid job reference for conversation");
+    }
+  }
+
+  // 1. Fast find existing conversation and its latest 100 messages
   let conversation = await prisma.conversation.findFirst({
     where: {
       user1Id,
       user2Id,
-      jobId: jobId || null,
+      jobId: normalizedJobId,
     },
+    orderBy: { updatedAt: "desc" },
     include: {
       messages: {
-        orderBy: { createdAt: "asc" },
+        orderBy: { createdAt: "desc" },
         take: 100,
       },
     },
   });
 
-  // 2. If no conversation exists yet, create it
+  // 2. If no conversation exists yet, create it atomically (guarding nullable jobId races)
   if (!conversation) {
     try {
-      conversation = await prisma.conversation.create({
-        data: {
-          user1Id,
-          user2Id,
-          jobId: jobId || null,
-        },
-        include: {
-          messages: true,
-        },
+      conversation = await prisma.$transaction(async (db) => {
+        if (!normalizedJobId) {
+          // Serialize null-jobId creation per user pair using Postgres advisory transaction lock
+          await db.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`${user1Id}:${user2Id}`}))`;
+          const rechecked = await db.conversation.findFirst({
+            where: { user1Id, user2Id, jobId: null },
+            orderBy: { updatedAt: "desc" },
+            include: {
+              messages: {
+                orderBy: { createdAt: "desc" },
+                take: 100,
+              },
+            },
+          });
+          if (rechecked) return rechecked;
+        }
+        return db.conversation.create({
+          data: {
+            user1Id,
+            user2Id,
+            jobId: normalizedJobId,
+          },
+          include: {
+            messages: true,
+          },
+        });
       });
     } catch {
       // In case of race condition creating simultaneously
@@ -91,11 +131,12 @@ export async function getOrCreateConversation(
         where: {
           user1Id,
           user2Id,
-          jobId: jobId || null,
+          jobId: normalizedJobId,
         },
+        orderBy: { updatedAt: "desc" },
         include: {
           messages: {
-            orderBy: { createdAt: "asc" },
+            orderBy: { createdAt: "desc" },
             take: 100,
           },
         },
@@ -106,12 +147,14 @@ export async function getOrCreateConversation(
     }
   }
 
-  // 3. Mark unread messages received by current user in the background (non-blocking)
-  const hasUnread = conversation.messages.some(
+  const orderedMessages = [...conversation.messages].reverse();
+
+  // 3. Mark unread messages received by current user (awaited for serverless reliability)
+  const hasUnread = orderedMessages.some(
     (m) => !m.isRead && m.receiverId === user.id
   );
   if (hasUnread) {
-    prisma.message
+    await prisma.message
       .updateMany({
         where: {
           conversationId: conversation.id,
@@ -125,7 +168,7 @@ export async function getOrCreateConversation(
 
   return {
     conversationId: conversation.id,
-    messages: conversation.messages,
+    messages: orderedMessages,
     currentUserId: user.id,
   };
 }
@@ -141,6 +184,12 @@ export async function getConversationMessages(
   } = await supabase.auth.getUser();
   if (!user) return [];
 
+  const parsedAfterDate = afterTimestamp ? new Date(afterTimestamp) : null;
+  const validAfterDate =
+    parsedAfterDate && !Number.isNaN(parsedAfterDate.getTime())
+      ? parsedAfterDate
+      : null;
+
   // Single query: access check + fetch messages
   const convo = await prisma.conversation.findUnique({
     where: { id: conversationId },
@@ -148,10 +197,10 @@ export async function getConversationMessages(
       user1Id: true,
       user2Id: true,
       messages: {
-        where: afterTimestamp
-          ? { createdAt: { gt: new Date(afterTimestamp) } }
+        where: validAfterDate
+          ? { createdAt: { gt: validAfterDate } }
           : undefined,
-        orderBy: { createdAt: "asc" },
+        orderBy: { createdAt: validAfterDate ? "asc" : "desc" },
         take: 100,
       },
     },
@@ -161,12 +210,14 @@ export async function getConversationMessages(
     return [];
   }
 
-  // Mark unread messages in the background without delaying response
-  const hasUnread = convo.messages.some(
+  const orderedMessages = validAfterDate ? convo.messages : [...convo.messages].reverse();
+
+  // Mark unread messages (awaited for serverless reliability)
+  const hasUnread = orderedMessages.some(
     (m) => !m.isRead && m.receiverId === user.id
   );
   if (hasUnread) {
-    prisma.message
+    await prisma.message
       .updateMany({
         where: {
           conversationId,
@@ -178,7 +229,7 @@ export async function getConversationMessages(
       .catch(() => {});
   }
 
-  return convo.messages;
+  return orderedMessages;
 }
 
 /* ── Send a message (text and/or audio voice note) ─────────────── */
@@ -196,6 +247,12 @@ export async function sendMessage(data: {
   const contentText = data.content.trim();
   if (!contentText && !data.audioUrl) {
     return { success: false, error: "Message cannot be empty." };
+  }
+  if (contentText.length > 5000) {
+    return { success: false, error: "Message is too long (max 5000 characters)." };
+  }
+  if (data.audioUrl && data.audioUrl.length > 5_000_000) {
+    return { success: false, error: "Voice note exceeds maximum allowed size." };
   }
 
   try {
@@ -226,8 +283,8 @@ export async function sendMessage(data: {
       }),
     ]);
 
-    // Create notification for receiver (non-blocking background task)
-    prisma.notification
+    // Create notification for receiver (awaited so serverless runtimes persist it)
+    await prisma.notification
       .create({
         data: {
           userId: receiverId,
@@ -257,40 +314,52 @@ export async function getUserConversations(): Promise<ConversationItem[]> {
   } = await supabase.auth.getUser();
   if (!user) return [];
 
-  const convos = await prisma.conversation.findMany({
-    where: {
-      OR: [{ user1Id: user.id }, { user2Id: user.id }],
-    },
-    orderBy: { updatedAt: "desc" },
-    take: 50,
-    include: {
-      user1: {
-        select: {
-          id: true,
-          email: true,
-          role: true,
-          workerProfile: { select: { name: true, profilePhotoUrl: true, kycStatus: true } },
-          recruiterProfile: { select: { name: true, profilePhotoUrl: true, kycStatus: true } },
+  const [convos, unreadGroups] = await Promise.all([
+    prisma.conversation.findMany({
+      where: {
+        OR: [{ user1Id: user.id }, { user2Id: user.id }],
+      },
+      orderBy: { updatedAt: "desc" },
+      take: 50,
+      include: {
+        user1: {
+          select: {
+            id: true,
+            email: true,
+            role: true,
+            workerProfile: { select: { name: true, profilePhotoUrl: true, kycStatus: true } },
+            recruiterProfile: { select: { name: true, profilePhotoUrl: true, kycStatus: true } },
+          },
+        },
+        user2: {
+          select: {
+            id: true,
+            email: true,
+            role: true,
+            workerProfile: { select: { name: true, profilePhotoUrl: true, kycStatus: true } },
+            recruiterProfile: { select: { name: true, profilePhotoUrl: true, kycStatus: true } },
+          },
+        },
+        job: {
+          select: { id: true, title: true },
+        },
+        messages: {
+          orderBy: { createdAt: "desc" },
+          take: 1,
         },
       },
-      user2: {
-        select: {
-          id: true,
-          email: true,
-          role: true,
-          workerProfile: { select: { name: true, profilePhotoUrl: true, kycStatus: true } },
-          recruiterProfile: { select: { name: true, profilePhotoUrl: true, kycStatus: true } },
-        },
-      },
-      job: {
-        select: { id: true, title: true },
-      },
-      messages: {
-        orderBy: { createdAt: "desc" },
-        take: 1,
-      },
-    },
-  });
+    }),
+    prisma.message.groupBy({
+      by: ["conversationId"],
+      where: { receiverId: user.id, isRead: false },
+      _count: { id: true },
+    }),
+  ]);
+
+  const unreadByConvo = new Map<string, number>();
+  for (const g of unreadGroups) {
+    unreadByConvo.set(g.conversationId, g._count.id);
+  }
 
   return convos.map((c) => {
     const otherUserRaw = c.user1Id === user.id ? c.user2 : c.user1;
@@ -313,7 +382,7 @@ export async function getUserConversations(): Promise<ConversationItem[]> {
       },
       job: c.job,
       lastMessage: c.messages[0] ?? null,
-      unreadCount: 0,
+      unreadCount: unreadByConvo.get(c.id) ?? 0,
     };
   });
 }

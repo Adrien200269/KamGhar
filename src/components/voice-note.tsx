@@ -72,7 +72,8 @@ export function VoiceNoteRecorder({
   // Sync initialAudioUrl if updated externally
   useEffect(() => {
     if (initialAudioUrl !== undefined) {
-      setRecordedAudioUrl(initialAudioUrl);
+      const timer = setTimeout(() => setRecordedAudioUrl(initialAudioUrl), 0);
+      return () => clearTimeout(timer);
     }
   }, [initialAudioUrl]);
 
@@ -494,6 +495,23 @@ export function VoiceNotePlayer({ audioUrl }: { audioUrl: string }) {
     setHasError(false);
 
     const onLoadedMetadata = () => {
+      if (audio.duration === Infinity) {
+        // Chrome MediaRecorder WebM blobs report Infinity duration until seeked
+        const handleSeekResolve = () => {
+          audio.removeEventListener("timeupdate", handleSeekResolve);
+          if (audio.duration && !isNaN(audio.duration) && isFinite(audio.duration)) {
+            setDuration(audio.duration);
+          }
+          audio.currentTime = 0;
+        };
+        audio.addEventListener("timeupdate", handleSeekResolve);
+        audio.currentTime = 1e10;
+      } else if (audio.duration && !isNaN(audio.duration) && isFinite(audio.duration)) {
+        setDuration(audio.duration);
+      }
+    };
+
+    const onDurationChange = () => {
       if (audio.duration && !isNaN(audio.duration) && isFinite(audio.duration)) {
         setDuration(audio.duration);
       }
@@ -518,6 +536,7 @@ export function VoiceNotePlayer({ audioUrl }: { audioUrl: string }) {
     };
 
     audio.addEventListener("loadedmetadata", onLoadedMetadata);
+    audio.addEventListener("durationchange", onDurationChange);
     audio.addEventListener("timeupdate", onTimeUpdate);
     audio.addEventListener("ended", onEnded);
     audio.addEventListener("error", onError);
@@ -531,6 +550,7 @@ export function VoiceNotePlayer({ audioUrl }: { audioUrl: string }) {
 
     return () => {
       audio.removeEventListener("loadedmetadata", onLoadedMetadata);
+      audio.removeEventListener("durationchange", onDurationChange);
       audio.removeEventListener("timeupdate", onTimeUpdate);
       audio.removeEventListener("ended", onEnded);
       audio.removeEventListener("error", onError);

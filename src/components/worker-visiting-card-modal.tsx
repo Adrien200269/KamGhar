@@ -431,7 +431,7 @@ export default function WorkerVisitingCardModal({
                       <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
                       <span>{worker?.avgRating?.toFixed(1) || "5.0"}</span>
                       <span className="text-[10px] text-slate-300/80 font-normal">
-                        ({worker?.reviewCount || 1} {tx("reviews", "समीक्षा")})
+                        ({worker?.reviewCount ?? 0} {tx("reviews", "समीक्षा")})
                       </span>
                     </div>
 

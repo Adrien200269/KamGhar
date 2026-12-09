@@ -1,11 +1,15 @@
 "use client";
 
-import { useEffect, useState, useRef } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { motion, useScroll, useSpring, useTransform, AnimatePresence } from "framer-motion";
 import { ArrowUp, ChevronDown } from "lucide-react";
 
 export default function ScrollProgress() {
-  const [mounted, setMounted] = useState(false);
+  const mounted = useSyncExternalStore(
+    () => () => {},
+    () => true,
+    () => false,
+  );
   const [percent, setPercent] = useState(0);
   const [isHoveringRail, setIsHoveringRail] = useState(false);
   const [hoverYPercent, setHoverYPercent] = useState<number | null>(null);
@@ -21,7 +25,6 @@ export default function ScrollProgress() {
 
   // Track percentage for indicator
   useEffect(() => {
-    setMounted(true);
     const unsubscribe = scrollYProgress.on("change", (latest) => {
       setPercent(Math.round(latest * 100));
     });

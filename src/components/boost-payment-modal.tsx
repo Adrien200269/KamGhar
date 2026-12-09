@@ -117,6 +117,8 @@ export default function BoostPaymentModal({
         setPaymentTx(res);
 
         // Automatically launch external gateway portal!
+        // Note: onSuccess is NOT invoked here because launchExternalPortal navigates away
+        // and unmounting/navigating beforehand can abort eSewa form.submit() / Khalti redirect.
         launchExternalPortal(res, gateway);
       } catch (err) {
         setErrorMsg(err instanceof Error ? err.message : "Unexpected error launching gateway");

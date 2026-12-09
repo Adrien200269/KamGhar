@@ -74,6 +74,7 @@ import SafetyToolkitModal from "@/components/safety-toolkit-modal";
 import { getJobWhatsAppUrl, getWorkerWhatsAppUrl } from "@/lib/whatsapp";
 import { getRemainingBoostInfo } from "@/lib/boost";
 import { getApproximateBsDate } from "@/lib/nepali-date";
+import { SKILL_CATEGORIES } from "@/lib/constants";
 import { signOutUser } from "@/app/actions/auth";
 import { updateJobStatus, deleteJob, updateApplicationStatus, workerSafetyCheckIn } from "@/app/actions/job";
 import {
@@ -120,6 +121,10 @@ type JobApplicant = {
       kycStatus?: string | null;
       completedJobs?: number;
     } | null;
+    _count?: {
+      reviewsReceived?: number;
+      applications?: number;
+    };
   };
 };
 
@@ -273,13 +278,32 @@ export default function DashboardView({
   const [showPostedBanner, setShowPostedBanner] = useState(justPosted);
   const [showRestrictedBanner, setShowRestrictedBanner] = useState(workerPostRestricted);
   const [profileBannerDismissed, setProfileBannerDismissed] = useState(false);
-  const [dashboardTab, setDashboardTab] = useState<DashboardTab>("overview");
+  const [dashboardTab, setDashboardTab] = useState<DashboardTab>(() => {
+    const tabParam = searchParams.get("tab") as DashboardTab | null;
+    if (
+      tabParam &&
+      ["overview", "applications", "jobs", "earnings"].includes(tabParam)
+    ) {
+      return tabParam;
+    }
+    return "overview";
+  });
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [sidebarMobileOpen, setSidebarMobileOpen] = useState(false);
 
+  // Profile Settings Modal state (declared before tab/url effects)
+  const [showSettingsModal, setShowSettingsModal] = useState(() => {
+    const tabParam = searchParams.get("tab");
+    return tabParam === "kyc" || tabParam === "settings";
+  });
+  const [settingsTab, setSettingsTab] = useState<"profile" | "documents" | "kyc" | "password">(() => {
+    return searchParams.get("tab") === "kyc" ? "kyc" : "profile";
+  });
+
   useEffect(() => {
     const tabParam = searchParams.get("tab") as DashboardTab | null;
-    if (tabParam) {
+    if (!tabParam) return;
+    const timer = setTimeout(() => {
       if (tabParam === "kyc") {
         setSettingsTab("kyc");
         setShowSettingsModal(true);
@@ -287,13 +311,14 @@ export default function DashboardView({
         setSettingsTab("profile");
         setShowSettingsModal(true);
       } else if (
-        ["overview", "applications", "jobs", "earnings", "saved"].includes(
+        ["overview", "applications", "jobs", "earnings"].includes(
           tabParam
         )
       ) {
         setDashboardTab(tabParam);
       }
-    }
+    }, 0);
+    return () => clearTimeout(timer);
   }, [searchParams]);
 
   const handleTabSelect = (tab: DashboardTab) => {
@@ -318,7 +343,10 @@ export default function DashboardView({
   // Local state for recruiter posted jobs to allow instant optimistic updates & synchronization
   const [postedJobs, setPostedJobs] = useState<Job[]>(user.postedJobs ?? []);
   useEffect(() => {
-    setPostedJobs(user.postedJobs ?? []);
+    const timer = setTimeout(() => {
+      setPostedJobs(user.postedJobs ?? []);
+    }, 0);
+    return () => clearTimeout(timer);
   }, [user.postedJobs]);
 
   const [deleteJobModal, setDeleteJobModal] = useState<{ id: string; title: string } | null>(null);
@@ -350,7 +378,12 @@ export default function DashboardView({
 
   // Worker Financials & Monthly Ledger Calculations
   const completedApps = useMemo(
-    () => user.applications.filter((a) => a.status === "COMPLETED"),
+    () =>
+      user.applications.filter(
+        (a) =>
+          a.status === "COMPLETED" ||
+          (a.status === "ACCEPTED" && a.job.status === "COMPLETED")
+      ),
     [user.applications]
   );
 
@@ -458,14 +491,21 @@ export default function DashboardView({
 
   useEffect(() => {
     const chatParam = searchParams.get("chat");
-    if (chatParam && !activeChat) {
-      setActiveChat({
-        conversationId: chatParam,
-        recipientName: "Chat",
-        currentUserId: user.id,
-      });
-    }
-  }, [searchParams]);
+    if (!chatParam) return;
+    const timer = setTimeout(() => {
+      setActiveChat((prev) =>
+        prev
+          ? prev
+          : {
+              conversationId: chatParam,
+              recipientName: "Chat",
+              currentUserId: user.id,
+            }
+      );
+      router.replace("/dashboard", { scroll: false });
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [searchParams, user.id, router]);
 
   // Derived role helpers — used in initial state below
   const isWorker = user.role === "WORKER";
@@ -529,10 +569,6 @@ export default function DashboardView({
     return { dayBuckets, totalThisWeek, maxCount };
   }, [isWorker, user.applications, postedJobs]);
 
-  // Profile Settings Modal state
-  const [showSettingsModal, setShowSettingsModal] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<"profile" | "documents" | "kyc" | "password">("profile");
-
   // Worker live "Available Now" state
   const [isAvailableNow, setIsAvailableNow] = useState(user.workerProfile?.isAvailableNow ?? false);
   const [urgentAlertsEnabled, setUrgentAlertsEnabled] = useState(user.workerProfile?.urgentAlertsEnabled ?? true);
@@ -583,9 +619,41 @@ export default function DashboardView({
   const [settingsHourlyRate, setSettingsHourlyRate] = useState(
     isWorker ? (user.workerProfile?.hourlyRate?.toString() ?? "") : ""
   );
+  const [settingsSkills, setSettingsSkills] = useState<string[]>(
+    isWorker ? (user.workerProfile?.skills ?? []) : []
+  );
   const [settingsBusinessName, setSettingsBusinessName] = useState(
     !isWorker ? (user.recruiterProfile?.businessName ?? "") : ""
   );
+
+  // Keep local states synchronized when router.refresh() brings updated server props
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setIsAvailableNow(user.workerProfile?.isAvailableNow ?? false);
+      setUrgentAlertsEnabled(user.workerProfile?.urgentAlertsEnabled ?? true);
+      setBgCheckStatus(user.workerProfile?.backgroundCheckStatus ?? "UNVERIFIED");
+      setKycStatus(
+        ((isWorker ? user.workerProfile?.kycStatus : user.recruiterProfile?.kycStatus) ??
+          "UNVERIFIED") as any
+      );
+      setIsPhoneVerified(user.phoneVerified ?? false);
+      setCurrentCvUrl(user.workerProfile?.cvUrl ?? null);
+      if (isWorker) {
+        setSettingsSkills(user.workerProfile?.skills ?? []);
+      }
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [
+    isWorker,
+    user.phoneVerified,
+    user.workerProfile?.isAvailableNow,
+    user.workerProfile?.urgentAlertsEnabled,
+    user.workerProfile?.backgroundCheckStatus,
+    user.workerProfile?.kycStatus,
+    user.workerProfile?.cvUrl,
+    user.workerProfile?.skills,
+    user.recruiterProfile?.kycStatus,
+  ]);
   const [settingsSaving, setSettingsSaving] = useState(false);
   const [settingsError, setSettingsError] = useState<string | null>(null);
   const [settingsSuccess, setSettingsSuccess] = useState<string | null>(null);
@@ -801,6 +869,7 @@ export default function DashboardView({
         ...(isWorker
           ? {
               bio: settingsBio,
+              skills: settingsSkills,
               hourlyRate: settingsHourlyRate ? parseFloat(settingsHourlyRate) : null,
             }
           : {
@@ -885,8 +954,10 @@ export default function DashboardView({
         documentUrl: kycDocUrl.trim() || null,
       });
       if (res.success) {
-        setKycStatus("VERIFIED");
-        setKycSuccess("KYC Verified! You now hold the official KamGhar Verified badge.");
+        setKycStatus("PENDING");
+        setKycSuccess(
+          "KYC submitted! Our verification team will review your document shortly."
+        );
         router.refresh();
       } else {
         setKycError(res.error || "Failed to submit KYC verification.");
@@ -1579,7 +1650,11 @@ export default function DashboardView({
                       schedule={parseAvailabilitySchedule(user.workerProfile?.availabilitySchedule)}
                       editable
                       onSave={async (next) => {
-                        await updateWorkerAvailabilitySchedule(next);
+                        const res = await updateWorkerAvailabilitySchedule(next);
+                        if (!res.success) {
+                          throw new Error(res.error || "Failed to save schedule");
+                        }
+                        router.refresh();
                       }}
                     />
                   </motion.div>
@@ -1849,11 +1924,25 @@ export default function DashboardView({
                                     onClick={() =>
                                       setReceiptModalData({
                                         job: app.job,
-                                        recruiter: app.job.recruiter,
+                                        recruiter: {
+                                          name:
+                                            app.job.recruiter?.recruiterProfile?.name ||
+                                            app.job.recruiter?.email?.split("@")[0] ||
+                                            "Verified Client",
+                                          businessName:
+                                            app.job.recruiter?.recruiterProfile?.businessName || null,
+                                          address:
+                                            app.job.recruiter?.recruiterProfile?.address ||
+                                            app.job.address,
+                                        },
                                         worker: {
-                                          email: user.email,
+                                          name:
+                                            user.workerProfile?.name ||
+                                            user.email.split("@")[0],
                                           phone: user.phone,
-                                          workerProfile: user.workerProfile,
+                                          kycStatus: user.workerProfile?.kycStatus,
+                                          kycDocumentType: user.workerProfile?.kycDocumentType,
+                                          kycDocumentNumber: user.workerProfile?.kycDocumentNumber,
                                         },
                                         paidAmount: paidAmt,
                                       })
@@ -2180,10 +2269,10 @@ export default function DashboardView({
                                       phone: user.phone,
                                       photoUrl: user.workerProfile?.profilePhotoUrl,
                                       coords: user.workerProfile?.latitude && user.workerProfile?.longitude ? { lat: user.workerProfile.latitude, lng: user.workerProfile.longitude } : null,
-                                      isVerified: kycStatus === "VERIFIED",
-                                      rating: user.workerProfile?.rating,
-                                      completedJobs: user.applications.filter((a) => a.status === "ACCEPTED").length,
-                                    },
+                                        isVerified: kycStatus === "VERIFIED",
+                                        rating: user.workerProfile?.rating,
+                                        completedJobs: completedApps.length,
+                                      },
                                     onOpenChat: () => {
                                       if (app.job.recruiter?.id) {
                                         handleOpenChat(
@@ -2377,10 +2466,11 @@ export default function DashboardView({
                             <StatusBadge status={job.status} />
                             {job.isBoosted && (() => {
                               const jb = getRemainingBoostInfo(job.boostedUntil, lang);
+                              if (!jb?.isActive) return null;
                               return (
                                 <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300 border border-amber-300 flex items-center gap-1">
                                   <Flame className="w-2.5 h-2.5 fill-amber-500 text-amber-500 animate-pulse" />
-                                  <span>Boosted{jb?.isActive ? ` (${jb.shortFormatted})` : ""}</span>
+                                  <span>Boosted ({jb.shortFormatted})</span>
                                 </span>
                               );
                             })()}
@@ -2620,7 +2710,7 @@ export default function DashboardView({
                                               </span>
                                               {(() => {
                                                 const cTier = getWorkerTier(
-                                                  (app.worker.workerProfile as any)?.completedJobs || 0,
+                                                  app.worker._count?.applications ?? 0,
                                                   workerRating || 5.0
                                                 );
                                                 return (
@@ -3503,9 +3593,40 @@ export default function DashboardView({
                             value={settingsHourlyRate}
                             onChange={(e) => setSettingsHourlyRate(e.target.value)}
                             placeholder="e.g. 500"
-                            min={0}
+                            min={1}
                             className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 transition-all"
                           />
+                        </div>
+                        {/* Trade Skills */}
+                        <div>
+                          <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                            Skills You Offer ({settingsSkills.length} selected)
+                          </label>
+                          <div className="max-h-36 overflow-y-auto p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 flex flex-wrap gap-1.5">
+                            {SKILL_CATEGORIES.flatMap((cat) => cat.skills).map((skill) => {
+                              const active = settingsSkills.includes(skill);
+                              return (
+                                <button
+                                  key={skill}
+                                  type="button"
+                                  onClick={() =>
+                                    setSettingsSkills((prev) =>
+                                      prev.includes(skill)
+                                        ? prev.filter((s) => s !== skill)
+                                        : [...prev, skill]
+                                    )
+                                  }
+                                  className={`px-2 py-1 rounded-lg text-[11px] font-semibold border transition-all cursor-pointer ${
+                                    active
+                                      ? "bg-orange-600 border-orange-600 text-white"
+                                      : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-orange-400"
+                                  }`}
+                                >
+                                  {skill}
+                                </button>
+                              );
+                            })}
+                          </div>
                         </div>
                       </>
                     ) : (
@@ -3626,7 +3747,7 @@ export default function DashboardView({
                       >
                         <option value="CITIZENSHIP">Nepali Citizenship (नागरिकता प्रमाणपत्र)</option>
                         <option value="NATIONAL_ID">National Identity Card (राष्ट्रिय परिचयपत्र)</option>
-                        <option value="PAN_OR_LICENSE">PAN Card / Driver's License</option>
+                        <option value="PAN_OR_LICENSE">PAN Card / Driver&apos;s License</option>
                       </select>
                     </div>
 

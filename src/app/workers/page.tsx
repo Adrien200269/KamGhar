@@ -9,10 +9,23 @@ export const metadata = {
   description: "Browse verified local electricians, plumbers, carpenters, cleaners, and freelance talent across Nepal.",
 };
 
-export default async function WorkersPage() {
+export default async function WorkersPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ search?: string; district?: string; skill?: string }>;
+}) {
+  const params = await searchParams;
+  const initialSearch = params?.search?.trim() || "";
+  const initialDistrict = params?.district?.trim() || "";
+  const initialSkill = params?.skill?.trim() || "";
+
   const [dbUser, initialWorkers] = await Promise.all([
     getCurrentUserProfile(),
-    getPublicWorkers(),
+    getPublicWorkers({
+      ...(initialSearch ? { search: initialSearch } : {}),
+      ...(initialDistrict && initialDistrict !== "ALL" ? { district: initialDistrict } : {}),
+      ...(initialSkill && initialSkill !== "ALL" ? { skill: initialSkill } : {}),
+    }),
   ]);
 
   const profile = dbUser?.role === "WORKER"
@@ -39,7 +52,11 @@ export default async function WorkersPage() {
             </div>
           }
         >
-          <WorkersFeed initialWorkers={initialWorkers as any} />
+          <WorkersFeed
+            initialWorkers={initialWorkers as any}
+            initialSearch={initialSearch}
+            currentUserRole={dbUser?.role ?? null}
+          />
         </Suspense>
       </div>
     </JobsLayout>

@@ -95,7 +95,7 @@ export default function DashboardSidebar({
   onOpenFeatureModal,
   onSignOut,
 }: DashboardSidebarProps) {
-  const { tx } = useLanguage();
+  const { lang, tx } = useLanguage();
   const { openPostJobModal } = usePostJobModal();
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const isWorker = user.role === "WORKER";
@@ -104,7 +104,7 @@ export default function DashboardSidebar({
   const photoUrl = profile?.profilePhotoUrl;
   const kycStatus = profile?.kycStatus || "UNVERIFIED";
   const isKycVerified = kycStatus === "VERIFIED";
-  const workerBoost = getRemainingBoostInfo(user.workerProfile?.featuredUntil);
+  const workerBoost = getRemainingBoostInfo(user.workerProfile?.featuredUntil, lang);
 
   const handleSelectTab = (tab: DashboardTab) => {
     onTabChange(tab);

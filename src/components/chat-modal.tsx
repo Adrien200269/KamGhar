@@ -141,7 +141,9 @@ export default function ChatModal({
   // Audio recording states
   const [isRecording, setIsRecording] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const recordingSecondsRef = useRef(0);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const timerRef = useRef<NodeJS.Timeout | null>(null);
 
@@ -150,6 +152,41 @@ export default function ChatModal({
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   };
+
+  // Reset messages & timestamp ref when conversation changes
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      const initial = initialMessages || [];
+      setMessages(initial);
+      setLoading(initialMessages === undefined);
+      latestTimestampRef.current =
+        initial.length > 0
+          ? new Date(initial[initial.length - 1].createdAt).toISOString()
+          : null;
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [conversationId, initialMessages]);
+
+  // Clean up recording resources when closing or unmounting
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) {
+        clearInterval(timerRef.current);
+        timerRef.current = null;
+      }
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+        try {
+          mediaRecorderRef.current.stop();
+        } catch {
+          // Ignore stop errors on unmount
+        }
+      }
+      if (mediaStreamRef.current) {
+        mediaStreamRef.current.getTracks().forEach((t) => t.stop());
+        mediaStreamRef.current = null;
+      }
+    };
+  }, [isOpen]);
 
   // Initial load and fast incremental polling
   useEffect(() => {
@@ -281,7 +318,9 @@ export default function ChatModal({
 
       const mediaRecorder = new MediaRecorder(stream, options);
       mediaRecorderRef.current = mediaRecorder;
+      mediaStreamRef.current = stream;
       audioChunksRef.current = [];
+      recordingSecondsRef.current = 0;
 
       mediaRecorder.ondataavailable = (e) => {
         if (e.data && e.data.size > 0) {
@@ -290,10 +329,12 @@ export default function ChatModal({
       };
 
       mediaRecorder.onstop = async () => {
+        const finalDuration = Math.max(1, recordingSecondsRef.current);
         const actualMime = mediaRecorder.mimeType || mimeType || "audio/webm";
         const audioBlob = new Blob(audioChunksRef.current, { type: actualMime });
         if (audioBlob.size === 0) {
           stream.getTracks().forEach((track) => track.stop());
+          mediaStreamRef.current = null;
           return;
         }
 
@@ -309,7 +350,7 @@ export default function ChatModal({
             conversationId,
             senderId: activeUserId || currentUserId || "me",
             receiverId: "",
-            content: "🎙️ Voice Message (" + recordingSeconds + "s)",
+            content: `🎙️ Voice Message (${finalDuration}s)`,
             audioUrl: base64Audio,
             isRead: false,
             createdAt: new Date(),
@@ -319,7 +360,7 @@ export default function ChatModal({
           try {
             const res = await sendMessage({
               conversationId,
-              content: "🎙️ Voice Message (" + recordingSeconds + "s)",
+              content: `🎙️ Voice Message (${finalDuration}s)`,
               audioUrl: base64Audio,
             });
             if (res.success && res.message) {
@@ -333,13 +374,15 @@ export default function ChatModal({
           }
         };
         stream.getTracks().forEach((track) => track.stop());
+        mediaStreamRef.current = null;
       };
 
       mediaRecorder.start(250);
       setIsRecording(true);
       setRecordingSeconds(0);
       timerRef.current = setInterval(() => {
-        setRecordingSeconds((prev) => prev + 1);
+        recordingSecondsRef.current += 1;
+        setRecordingSeconds(recordingSecondsRef.current);
       }, 1000);
     } catch {
       alert("Microphone permission denied or not supported on this browser.");

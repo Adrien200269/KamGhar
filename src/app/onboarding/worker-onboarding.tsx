@@ -163,16 +163,29 @@ export default function WorkerOnboarding({
 
   // Step 3: Skills, Rate & Availability
   const [selectedSkills, setSelectedSkills] = useState<string[]>(
-    initialData?.skills || ["Electrician"]
+    initialData?.skills && initialData.skills.length > 0 ? initialData.skills : ["Electrician"]
   );
   const [hourlyRate, setHourlyRate] = useState(initialData?.hourlyRate || "500");
   const [availability, setAvailability] = useState("Available Now");
 
   const goNext = () => {
+    setError(null);
+    if (step === 3) {
+      if (selectedSkills.length === 0) {
+        setError("Please select at least one skill before continuing.");
+        return;
+      }
+      const parsedRate = hourlyRate ? parseFloat(hourlyRate) : null;
+      if (parsedRate !== null && (!Number.isFinite(parsedRate) || parsedRate <= 0)) {
+        setError("Hourly rate must be greater than 0.");
+        return;
+      }
+    }
     setDir(1);
     setStep((s) => s + 1);
   };
   const goPrev = () => {
+    setError(null);
     setDir(-1);
     setStep((s) => s - 1);
   };
@@ -228,16 +241,21 @@ export default function WorkerOnboarding({
     setIsSubmitting(true);
     try {
       const finalAddress = address || selectedDistrict;
-      const combinedBio = `${tradeTitle} (${experienceLevel} exp). ${bio}`.trim();
+      const prefix = `${tradeTitle} (${experienceLevel} exp).`;
+      const trimmedBio = bio.trim();
+      const combinedBio = trimmedBio.startsWith(prefix)
+        ? trimmedBio
+        : `${prefix} ${trimmedBio}`.trim();
 
       const result = await completeWorkerOnboarding({
+        name: displayName.trim() || undefined,
         bio: combinedBio,
         skills: selectedSkills,
         hourlyRate: hourlyRate ? parseFloat(hourlyRate) : null,
         address: finalAddress,
         latitude: coords.lat,
         longitude: coords.lng,
-        profilePhotoUrl,
+        profilePhotoUrl: profilePhotoUrl || WORKER_AVATARS[0],
       });
 
       if (!result.success) {
@@ -806,6 +824,13 @@ export default function WorkerOnboarding({
                     </p>
                   </div>
 
+                  {error && (
+                    <div className="mb-4 p-3 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 text-xs flex items-center gap-2">
+                      <AlertCircle className="w-4 h-4 flex-shrink-0" />
+                      {error}
+                    </div>
+                  )}
+
                   <div className="space-y-4">
                     {/* Skills Checklist */}
                     <div>
@@ -862,6 +887,7 @@ export default function WorkerOnboarding({
                         </span>
                         <input
                           type="number"
+                          min={1}
                           value={hourlyRate}
                           onChange={(e) => setHourlyRate(e.target.value)}
                           placeholder="500"
@@ -968,7 +994,7 @@ export default function WorkerOnboarding({
                     <div className="flex items-start gap-3.5">
                       <div className="relative w-16 h-16 rounded-2xl overflow-hidden border-2 border-orange-500 flex-shrink-0 shadow-md">
                         <img
-                          src={profilePhotoUrl}
+                          src={profilePhotoUrl || WORKER_AVATARS[0]}
                           alt="Worker Preview"
                           className="w-full h-full object-cover"
                         />

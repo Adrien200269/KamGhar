@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect, useRef } from "react";
+import { submitFeedback } from "@/app/actions/feedback";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   ShieldAlert,
@@ -66,8 +67,24 @@ export default function SafetyToolkitModal({
 
   const [checkedItems, setCheckedItems] = useState<Record<string, boolean>>({});
   const [reportText, setReportText] = useState("");
+  const [reportSubmitting, setReportSubmitting] = useState(false);
   const [reportSubmitted, setReportSubmitted] = useState(false);
+  const [reportError, setReportError] = useState<string | null>(null);
   const [trustedContactNumber, setTrustedContactNumber] = useState("");
+  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setActiveTab(initialTab);
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [initialTab, isOpen]);
+
+  useEffect(() => {
+    return () => {
+      if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+    };
+  }, []);
 
   if (!isOpen) return null;
 
@@ -89,16 +106,43 @@ export default function SafetyToolkitModal({
     window.open(waUrl, "_blank");
   };
 
-  const handleReportSubmit = (e: React.FormEvent) => {
+  const handleReportSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!reportText.trim()) return;
-    // Simulate instantaneous dispatch to KamGhar safety response team
-    setReportSubmitted(true);
-    setTimeout(() => {
-      setReportSubmitted(false);
-      setReportText("");
-      onClose();
-    }, 2200);
+    if (!reportText.trim() || reportSubmitting) return;
+    setReportError(null);
+    setReportSubmitting(true);
+    try {
+      const details = [
+        jobTitle ? `Gig: ${jobTitle}` : null,
+        location ? `Location: ${location}` : null,
+        contactName ? `Contact: ${contactName}${contactPhone ? ` (${contactPhone})` : ""}` : null,
+        "",
+        reportText.trim(),
+      ]
+        .filter((line) => line !== null)
+        .join("\n");
+
+      const res = await submitFeedback({
+        category: "BUG",
+        message: `[SAFETY INCIDENT REPORT]\n${details}`,
+        pageUrl: typeof window !== "undefined" ? window.location.pathname : "/safety-toolkit",
+      });
+      if (!res.success) {
+        setReportError(res.error || "Could not submit incident report. Please try again.");
+        return;
+      }
+      setReportSubmitted(true);
+      if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = setTimeout(() => {
+        setReportSubmitted(false);
+        setReportText("");
+        onClose();
+      }, 2200);
+    } catch {
+      setReportError("Unexpected error submitting safety report.");
+    } finally {
+      setReportSubmitting(false);
+    }
   };
 
   return (
@@ -391,13 +435,23 @@ export default function SafetyToolkitModal({
                   </span>
                   <button
                     type="submit"
-                    disabled={!reportText.trim()}
+                    disabled={!reportText.trim() || reportSubmitting}
                     className="px-4 py-2 bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold shadow-md shadow-red-600/20 inline-flex items-center gap-1.5 transition-all cursor-pointer"
                   >
                     <Send className="w-3.5 h-3.5" />
-                    <span>{tx("Submit Report", "उजुरी पेश गर्नुहोस्")}</span>
+                    <span>
+                      {reportSubmitting
+                        ? tx("Submitting...", "पठाउँदै...")
+                        : tx("Submit Report", "उजुरी पेश गर्नुहोस्")}
+                    </span>
                   </button>
                 </div>
+
+                {reportError && (
+                  <div className="p-3 rounded-2xl bg-red-50 dark:bg-red-950/40 border border-red-300 text-red-700 dark:text-red-300 text-xs font-semibold">
+                    {reportError}
+                  </div>
+                )}
 
                 {reportSubmitted && (
                   <div className="p-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 text-emerald-800 dark:text-emerald-300 text-xs font-bold text-center flex items-center justify-center gap-2">

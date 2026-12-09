@@ -1,8 +1,8 @@
 "use client";
 
-import { useState, useTransition, useEffect, useMemo } from "react";
+import { useState, useTransition, useEffect, useMemo, useCallback, useRef } from "react";
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
+import { useSearchParams, useRouter } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   Search,
@@ -104,6 +104,7 @@ export default function JobsFeed({
 }) {
   const { lang, t, tx } = useLanguage();
   const searchParams = useSearchParams();
+  const paramSearch = searchParams.get("search") || "";
   const paramCategory = searchParams.get("category") || "ALL";
   const paramDistrict = searchParams.get("district") || "ALL";
 
@@ -112,7 +113,7 @@ export default function JobsFeed({
   const [isLoggedIn, setIsLoggedIn] = useState(initialIsLoggedIn);
 
   // Filter states
-  const [search, setSearch] = useState("");
+  const [search, setSearch] = useState(paramSearch);
   const [selectedCategory, setSelectedCategory] = useState(paramCategory);
   const [selectedDistrict, setSelectedDistrict] = useState(paramDistrict);
   const [selectedUrgency, setSelectedUrgency] = useState("ALL");
@@ -121,14 +122,17 @@ export default function JobsFeed({
   const [onlySaved, setOnlySaved] = useState<boolean>(false);
 
   useEffect(() => {
-    try {
-      const raw = localStorage.getItem("kg_saved_jobs");
-      if (raw) {
-        setSavedJobIds(new Set(JSON.parse(raw)));
+    const timer = setTimeout(() => {
+      try {
+        const raw = localStorage.getItem("kg_saved_jobs");
+        if (raw) {
+          setSavedJobIds(new Set(JSON.parse(raw)));
+        }
+      } catch {
+        // LocalStorage fallback
       }
-    } catch {
-      // LocalStorage fallback
-    }
+    }, 0);
+    return () => clearTimeout(timer);
   }, []);
 
   const toggleSaveJob = (id: string, e?: React.MouseEvent) => {
@@ -232,11 +236,16 @@ export default function JobsFeed({
     };
   }, []);
 
+  const router = useRouter();
+  const [isPending, startTransition] = useTransition();
+  const searchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const latestReqRef = useRef(0);
+
   useEffect(() => {
-    if (paramCategory !== "ALL" || paramDistrict !== "ALL") {
-      handleFilterChange(search, paramCategory, paramDistrict, selectedUrgency, selectedSort);
-    }
-  }, [paramCategory, paramDistrict]);
+    return () => {
+      if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
+    };
+  }, []);
 
   // Application modal state
   const [selectedJobForApply, setSelectedJobForApply] = useState<JobItem | null>(null);
@@ -249,26 +258,35 @@ export default function JobsFeed({
   const [applyError, setApplyError] = useState<string | null>(null);
   const [applySuccessMessage, setApplySuccessMessage] = useState<string | null>(null);
 
-  const [isPending, startTransition] = useTransition();
-
-  const handleFilterChange = (
-    newSearch = search,
-    newCat = selectedCategory,
-    newDist = selectedDistrict,
-    newUrg = selectedUrgency,
-    newSort = selectedSort
-  ) => {
-    startTransition(async () => {
-      const updated = await getJobs({
-        search: newSearch,
-        category: newCat,
-        district: newDist,
-        urgency: newUrg,
-        sort: newSort,
+  const handleFilterChange = useCallback(
+    (
+      newSearch = search,
+      newCat = selectedCategory,
+      newDist = selectedDistrict,
+      newUrg = selectedUrgency,
+      newSort = selectedSort
+    ) => {
+      const reqId = ++latestReqRef.current;
+      startTransition(async () => {
+        const updated = await getJobs({
+          search: newSearch,
+          category: newCat,
+          district: newDist,
+          urgency: newUrg,
+          sort: newSort,
+        });
+        if (reqId !== latestReqRef.current) return;
+        setJobs(updated as unknown as JobItem[]);
       });
-      setJobs(updated as unknown as JobItem[]);
-    });
-  };
+    },
+    [search, selectedCategory, selectedDistrict, selectedUrgency, selectedSort]
+  );
+
+  useEffect(() => {
+    if (paramCategory !== "ALL" || paramDistrict !== "ALL") {
+      handleFilterChange(search, paramCategory, paramDistrict, selectedUrgency, selectedSort);
+    }
+  }, [paramCategory, paramDistrict]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleResetFilters = () => {
     setSearch("");
@@ -286,6 +304,7 @@ export default function JobsFeed({
       return;
     }
     if (userRole === "RECRUITER") {
+      router.push(`/jobs/${job.id}`);
       return;
     }
     setSelectedJobForApply(job);
@@ -392,8 +411,12 @@ export default function JobsFeed({
               type="text"
               value={search}
               onChange={(e) => {
-                setSearch(e.target.value);
-                handleFilterChange(e.target.value);
+                const val = e.target.value;
+                setSearch(val);
+                if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
+                searchDebounceRef.current = setTimeout(() => {
+                  handleFilterChange(val);
+                }, 250);
               }}
               placeholder={tx("Search by role, keyword (e.g. rewiring, painting, plumbing)...", "काम वा सीप खोज्नुहोस् (उदा. वायरिङ, पेन्टिङ, प्लम्बिङ)...")}
               className="w-full pl-10 pr-4 py-3 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-2xl text-sm focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 transition-all text-slate-900 dark:text-white placeholder:text-slate-400"
@@ -580,7 +603,7 @@ export default function JobsFeed({
       {/* ── Feed Header ────────────────────────────────────── */}
       <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 px-1">
         <span>
-          Showing <strong className="text-slate-900 dark:text-white">{jobs.length}</strong> available gig{jobs.length === 1 ? "" : "s"}
+          Showing <strong className="text-slate-900 dark:text-white">{filteredAndSortedJobs.length}</strong> available gig{filteredAndSortedJobs.length === 1 ? "" : "s"}
         </span>
         {isPending && (
           <span className="flex items-center gap-1.5 text-orange-600 font-medium">

@@ -17,12 +17,34 @@ import {
 import { loginUser } from "@/app/actions/auth";
 import GoogleAuthButton from "@/components/google-auth-button";
 
+function sanitizeRelativeRedirect(raw: string | null): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (
+    !trimmed.startsWith("/") ||
+    trimmed.startsWith("//") ||
+    trimmed.startsWith("/\\") ||
+    /[\r\n]/.test(trimmed)
+  ) {
+    return null;
+  }
+  try {
+    const parsed = new URL(trimmed, "https://kamghar.local");
+    if (parsed.origin !== "https://kamghar.local") return null;
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  } catch {
+    return null;
+  }
+}
+
 export default function LoginForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const passwordJustReset = searchParams.get("passwordReset") === "true";
 
-  const redirectParam = searchParams.get("redirect");
+  const redirectParam = sanitizeRelativeRedirect(
+    searchParams.get("next") || searchParams.get("redirect")
+  );
   const isWorkersRedirect = redirectParam === "/workers";
   const errorParam = searchParams.get("error");
 
@@ -32,7 +54,7 @@ export default function LoginForm() {
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(
-    errorParam ? decodeURIComponent(errorParam) : null
+    errorParam || null
   );
   const [successMessage, setSuccessMessage] = useState<string | null>(
     passwordJustReset

@@ -39,9 +39,12 @@ function applyTheme(theme: Theme) {
 function subscribe(callback: () => void) {
   listeners.add(callback);
   window.addEventListener("storage", callback);
+  const media = window.matchMedia("(prefers-color-scheme: dark)");
+  media.addEventListener("change", callback);
   return () => {
     listeners.delete(callback);
     window.removeEventListener("storage", callback);
+    media.removeEventListener("change", callback);
   };
 }
 
@@ -66,12 +69,20 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     readTheme,
     () => "system" as Theme,
   );
+  const mounted = useSyncExternalStore(
+    () => () => {},
+    () => true,
+    () => false,
+  );
 
   useEffect(() => {
     applyTheme(theme);
     const media = window.matchMedia("(prefers-color-scheme: dark)");
     const onSystemChange = () => {
-      if (readTheme() === "system") applyTheme("system");
+      if (readTheme() === "system") {
+        applyTheme("system");
+        listeners.forEach((listener) => listener());
+      }
     };
     media.addEventListener("change", onSystemChange);
     return () => media.removeEventListener("change", onSystemChange);
@@ -80,10 +91,14 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const value = useMemo<ThemeContextValue>(
     () => ({
       theme,
-      resolvedTheme: theme === "system" ? getSystemTheme() : theme,
+      resolvedTheme: !mounted
+        ? null
+        : theme === "system"
+          ? getSystemTheme()
+          : theme,
       setTheme,
     }),
-    [theme],
+    [theme, mounted],
   );
 
   return (

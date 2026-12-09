@@ -10,45 +10,33 @@ import { headers } from "next/headers";
  * 4. `VERCEL_URL` (preview deployment domain).
  * 5. Fallback to `http://localhost:3000` for local development.
  */
-export async function getSiteUrl(): Promise<string> {
-  // 1. Try reading dynamic headers from current request (Server Actions & Server Components)
-  try {
-    const headersList = await headers();
-    const forwardedHost = headersList.get("x-forwarded-host");
-    const forwardedProto = headersList.get("x-forwarded-proto") || "https";
+function isLocalHost(host: string): boolean {
+  return (
+    host === "localhost" ||
+    host.startsWith("localhost:") ||
+    host === "127.0.0.1" ||
+    host.startsWith("127.0.0.1:")
+  );
+}
 
-    if (forwardedHost) {
-      return `${forwardedProto}://${forwardedHost}`.replace(/\/+$/, "");
-    }
-
-    const host = headersList.get("host");
-    if (host) {
-      const isLocal = host.includes("localhost") || host.includes("127.0.0.1");
-      return `${isLocal ? "http" : "https"}://${host}`.replace(/\/+$/, "");
-    }
-
-    const origin = headersList.get("origin");
-    if (origin && !origin.startsWith("null")) {
-      return origin.replace(/\/+$/, "");
-    }
-  } catch {
-    // headers() throws if called outside a request context (e.g. static generation, background scripts)
+function sanitizeHost(raw: string | null): string | null {
+  if (!raw) return null;
+  const first = raw.split(",")[0]?.trim() || "";
+  if (!/^[a-zA-Z0-9.-]+(:\d{1,5})?$/.test(first)) {
+    return null;
   }
+  return first;
+}
 
-  const isProduction =
-    process.env.NODE_ENV === "production" || !!process.env.VERCEL;
-
-  // 2. Explicitly configured NEXT_PUBLIC_SITE_URL
+function getConfiguredSiteUrl(isProduction: boolean): string | null {
   const configured = process.env.NEXT_PUBLIC_SITE_URL?.trim();
   if (configured) {
-    // Safeguard: If running on Vercel/production, ignore accidental localhost configuration
     if (!isProduction || !configured.includes("localhost")) {
       const url = configured.startsWith("http") ? configured : `https://${configured}`;
       return url.replace(/\/+$/, "");
     }
   }
 
-  // 3. Vercel production / deployment environment variables
   if (process.env.VERCEL_PROJECT_PRODUCTION_URL) {
     return `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`.replace(/\/+$/, "");
   }
@@ -57,5 +45,43 @@ export async function getSiteUrl(): Promise<string> {
     return `https://${process.env.VERCEL_URL}`.replace(/\/+$/, "");
   }
 
-  return "http://localhost:3000";
+  return null;
+}
+
+export async function getSiteUrl(): Promise<string> {
+  const isProduction =
+    process.env.NODE_ENV === "production" || !!process.env.VERCEL;
+
+  const configuredUrl = getConfiguredSiteUrl(isProduction);
+
+  // In production, prefer trusted server-configured site URLs over mutable request headers
+  if (isProduction && configuredUrl) {
+    return configuredUrl;
+  }
+
+  // Otherwise try reading validated request headers (for local dev or multi-preview dev)
+  try {
+    const headersList = await headers();
+    const forwardedHost = sanitizeHost(headersList.get("x-forwarded-host"));
+    const rawProto = (headersList.get("x-forwarded-proto") || "").split(",")[0]?.trim().toLowerCase();
+    const forwardedProto = rawProto === "http" || rawProto === "https" ? rawProto : "https";
+
+    if (forwardedHost) {
+      return `${isLocalHost(forwardedHost) ? "http" : forwardedProto}://${forwardedHost}`.replace(/\/+$/, "");
+    }
+
+    const host = sanitizeHost(headersList.get("host"));
+    if (host) {
+      return `${isLocalHost(host) ? "http" : "https"}://${host}`.replace(/\/+$/, "");
+    }
+
+    const origin = headersList.get("origin");
+    if (origin && /^https?:\/\/[a-zA-Z0-9.-]+(:\d{1,5})?$/.test(origin)) {
+      return origin.replace(/\/+$/, "");
+    }
+  } catch {
+    // headers() throws if called outside a request context (e.g. static generation, background scripts)
+  }
+
+  return configuredUrl || "http://localhost:3000";
 }

@@ -58,7 +58,9 @@ export default function NotificationDropdown({ onOpenChat }: NotificationDropdow
   };
 
   useEffect(() => {
-    fetchNotifs();
+    const initialTimer = setTimeout(() => {
+      fetchNotifs();
+    }, 0);
     const interval = setInterval(fetchNotifs, 15000);
 
     const handleVisibility = () => {
@@ -69,6 +71,7 @@ export default function NotificationDropdown({ onOpenChat }: NotificationDropdow
     document.addEventListener("visibilitychange", handleVisibility);
 
     return () => {
+      clearTimeout(initialTimer);
       clearInterval(interval);
       document.removeEventListener("visibilitychange", handleVisibility);
     };

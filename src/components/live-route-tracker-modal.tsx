@@ -187,6 +187,12 @@ export default function LiveRouteTrackerModal({
         .addTo(map);
 
       // Worker marker with pulsing indicator
+      const safeWorkerName = worker.name
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;")
+        .replaceAll('"', "&quot;")
+        .replaceAll("'", "&#39;");
       const workerEl = document.createElement("div");
       workerEl.className = "flex flex-col items-center";
       workerEl.innerHTML = `
@@ -197,7 +203,7 @@ export default function LiveRouteTrackerModal({
           </div>
         </div>
         <div style="background: rgba(21,128,61,0.9); color: white; font-size: 10px; font-weight: 800; padding: 2px 6px; border-radius: 4px; margin-top: 4px; white-space: nowrap;">
-          ${worker.name} (Live)
+          ${safeWorkerName} (Live)
         </div>
       `;
 

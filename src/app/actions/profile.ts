@@ -1,9 +1,50 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { ApplicationStatus } from "@prisma/client";
+import { ApplicationStatus, JobStatus, Prisma } from "@prisma/client";
+import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
 import { prisma } from "@/lib/prisma";
+
+const WorkerOnboardingInputSchema = z.object({
+  name: z.string().min(2).max(100).optional(),
+  bio: z.string().max(1000).optional().default(""),
+  skills: z.array(z.string().min(1).max(60)).min(1, "Please select at least one skill"),
+  hourlyRate: z.number().positive("Hourly rate must be positive").nullable(),
+  address: z.string().min(2, "Please provide your address").max(255),
+  latitude: z.number().min(-90).max(90).nullable().optional(),
+  longitude: z.number().min(-180).max(180).nullable().optional(),
+  profilePhotoUrl: z.string().max(500).nullable().optional(),
+});
+
+const RecruiterOnboardingInputSchema = z.object({
+  name: z.string().min(2).max(100).optional(),
+  bio: z.string().max(1000).optional(),
+  businessName: z.string().min(2, "Please provide your name or business name").max(150),
+  address: z.string().min(2, "Please provide your address").max(255),
+  latitude: z.number().min(-90).max(90).nullable().optional(),
+  longitude: z.number().min(-180).max(180).nullable().optional(),
+  profilePhotoUrl: z.string().max(500).nullable().optional(),
+});
+
+function normalizeNepaliPhone(raw: string): string {
+  const cleaned = raw.replace(/[\s-]/g, "");
+  if (!cleaned) return "";
+  return cleaned.startsWith("+") ? cleaned : `+977${cleaned.replace(/^0/, "")}`;
+}
+
+function isSafeImageRef(url?: string | null): boolean {
+  if (!url) return true;
+  const trimmed = url.trim();
+  if (!trimmed) return true;
+  if (trimmed.startsWith("/")) return !trimmed.startsWith("//");
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "https:" || parsed.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
 
 export type ProfileActionResult = {
   success: boolean;
@@ -13,6 +54,7 @@ export type ProfileActionResult = {
 
 /* ── Complete Worker Onboarding ─────────────────────────────── */
 export async function completeWorkerOnboarding(data: {
+  name?: string;
   bio: string;
   skills: string[];
   hourlyRate: number | null;
@@ -21,33 +63,48 @@ export async function completeWorkerOnboarding(data: {
   longitude?: number | null;
   profilePhotoUrl?: string | null;
 }): Promise<ProfileActionResult> {
+  const parsed = WorkerOnboardingInputSchema.safeParse(data);
+  if (!parsed.success) {
+    return { success: false, error: parsed.error.issues[0]?.message || "Invalid onboarding data." };
+  }
+
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return { success: false, error: "Not authenticated" };
 
   try {
-    const fallbackName = user.user_metadata?.name || user.email?.split("@")[0] || "Worker";
+    const dbUser = await prisma.user.findUnique({
+      where: { id: user.id },
+      select: { role: true },
+    });
+    if (dbUser && dbUser.role !== "WORKER") {
+      return { success: false, error: "Only worker accounts can complete worker onboarding." };
+    }
+
+    const v = parsed.data;
+    const fallbackName = v.name?.trim() || user.user_metadata?.name || user.email?.split("@")[0] || "Worker";
     await prisma.workerProfile.upsert({
       where: { userId: user.id },
       update: {
-        bio: data.bio || null,
-        skills: data.skills,
-        hourlyRate: data.hourlyRate,
-        address: data.address || null,
-        ...(data.latitude !== undefined ? { latitude: data.latitude } : {}),
-        ...(data.longitude !== undefined ? { longitude: data.longitude } : {}),
-        ...(data.profilePhotoUrl !== undefined ? { profilePhotoUrl: data.profilePhotoUrl || null } : {}),
+        ...(v.name?.trim() ? { name: v.name.trim() } : {}),
+        bio: v.bio || null,
+        skills: v.skills,
+        hourlyRate: v.hourlyRate,
+        address: v.address || null,
+        ...(v.latitude !== undefined ? { latitude: v.latitude } : {}),
+        ...(v.longitude !== undefined ? { longitude: v.longitude } : {}),
+        ...(v.profilePhotoUrl !== undefined ? { profilePhotoUrl: v.profilePhotoUrl || null } : {}),
       },
       create: {
         userId: user.id,
         name: fallbackName,
-        bio: data.bio || null,
-        skills: data.skills,
-        hourlyRate: data.hourlyRate,
-        address: data.address || null,
-        latitude: data.latitude ?? null,
-        longitude: data.longitude ?? null,
-        profilePhotoUrl: data.profilePhotoUrl || null,
+        bio: v.bio || null,
+        skills: v.skills,
+        hourlyRate: v.hourlyRate,
+        address: v.address || null,
+        latitude: v.latitude ?? null,
+        longitude: v.longitude ?? null,
+        profilePhotoUrl: v.profilePhotoUrl || null,
       },
     });
     return { success: true };
@@ -59,6 +116,7 @@ export async function completeWorkerOnboarding(data: {
 
 /* ── Complete Recruiter Onboarding ──────────────────────────── */
 export async function completeRecruiterOnboarding(data: {
+  name?: string;
   bio?: string;
   businessName: string;
   address: string;
@@ -66,29 +124,44 @@ export async function completeRecruiterOnboarding(data: {
   longitude?: number | null;
   profilePhotoUrl?: string | null;
 }): Promise<ProfileActionResult> {
+  const parsed = RecruiterOnboardingInputSchema.safeParse(data);
+  if (!parsed.success) {
+    return { success: false, error: parsed.error.issues[0]?.message || "Invalid onboarding data." };
+  }
+
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return { success: false, error: "Not authenticated" };
 
   try {
-    const fallbackName = user.user_metadata?.name || user.email?.split("@")[0] || "Recruiter";
+    const dbUser = await prisma.user.findUnique({
+      where: { id: user.id },
+      select: { role: true },
+    });
+    if (dbUser && dbUser.role !== "RECRUITER") {
+      return { success: false, error: "Only recruiter accounts can complete recruiter onboarding." };
+    }
+
+    const v = parsed.data;
+    const fallbackName = v.name?.trim() || user.user_metadata?.name || user.email?.split("@")[0] || "Recruiter";
     await prisma.recruiterProfile.upsert({
       where: { userId: user.id },
       update: {
-        businessName: data.businessName || null,
-        address: data.address || null,
-        ...(data.latitude !== undefined ? { latitude: data.latitude } : {}),
-        ...(data.longitude !== undefined ? { longitude: data.longitude } : {}),
-        ...(data.profilePhotoUrl !== undefined ? { profilePhotoUrl: data.profilePhotoUrl || null } : {}),
+        ...(v.name?.trim() ? { name: v.name.trim() } : {}),
+        businessName: v.businessName || null,
+        address: v.address || null,
+        ...(v.latitude !== undefined ? { latitude: v.latitude } : {}),
+        ...(v.longitude !== undefined ? { longitude: v.longitude } : {}),
+        ...(v.profilePhotoUrl !== undefined ? { profilePhotoUrl: v.profilePhotoUrl || null } : {}),
       },
       create: {
         userId: user.id,
         name: fallbackName,
-        businessName: data.businessName || null,
-        address: data.address || null,
-        latitude: data.latitude ?? null,
-        longitude: data.longitude ?? null,
-        profilePhotoUrl: data.profilePhotoUrl || null,
+        businessName: v.businessName || null,
+        address: v.address || null,
+        latitude: v.latitude ?? null,
+        longitude: v.longitude ?? null,
+        profilePhotoUrl: v.profilePhotoUrl || null,
       },
     });
     return { success: true };
@@ -121,30 +194,40 @@ export async function updateUserProfileSettings(data: {
 
     if (!dbUser) return { success: false, error: "User not found" };
 
-    // Update phone on User model if provided
+    if (data.hourlyRate !== undefined && data.hourlyRate !== null && (!Number.isFinite(data.hourlyRate) || data.hourlyRate <= 0)) {
+      return { success: false, error: "Hourly rate must be a positive number." };
+    }
+    if (!isSafeImageRef(data.profilePhotoUrl)) {
+      return { success: false, error: "Invalid profile photo URL." };
+    }
+
+    // Update phone on User model if provided (normalize consistently and reset verification if changed/cleared)
     if (data.phone !== undefined) {
-      const trimmedPhone = data.phone.trim();
-      if (trimmedPhone) {
-        const existing = await prisma.user.findFirst({
-          where: {
-            phone: trimmedPhone,
-            NOT: { id: user.id },
-          },
-        });
-        if (existing) {
-          return {
-            success: false,
-            error: "This phone number is already in use by another account.",
-          };
+      const normalized = data.phone.trim() ? normalizeNepaliPhone(data.phone) : "";
+      if (normalized) {
+        const currentNormalized = dbUser.phone ? normalizeNepaliPhone(dbUser.phone) : "";
+        if (normalized !== currentNormalized) {
+          const existing = await prisma.user.findFirst({
+            where: {
+              phone: normalized,
+              NOT: { id: user.id },
+            },
+          });
+          if (existing) {
+            return {
+              success: false,
+              error: "This phone number is already in use by another account.",
+            };
+          }
+          await prisma.user.update({
+            where: { id: user.id },
+            data: { phone: normalized, phoneVerified: false },
+          });
         }
-        await prisma.user.update({
-          where: { id: user.id },
-          data: { phone: trimmedPhone },
-        });
       } else {
         await prisma.user.update({
           where: { id: user.id },
-          data: { phone: null },
+          data: { phone: null, phoneVerified: false },
         });
       }
     }
@@ -255,6 +338,14 @@ export async function uploadWorkerCV(
   if (file.size > 5 * 1024 * 1024)
     return { success: false, error: "File must be smaller than 5 MB" };
 
+  const workerProfile = await prisma.workerProfile.findUnique({
+    where: { userId: user.id },
+    select: { id: true },
+  });
+  if (!workerProfile) {
+    return { success: false, error: "Only worker accounts with a profile can upload a CV." };
+  }
+
   const filePath = `${user.id}/cv.pdf`;
   const arrayBuffer = await file.arrayBuffer();
 
@@ -288,6 +379,14 @@ export async function removeWorkerCV(): Promise<ProfileActionResult> {
   const { data: { user }, error: authErr } = await supabase.auth.getUser();
   if (authErr || !user) return { success: false, error: "Not authenticated" };
 
+  const workerProfile = await prisma.workerProfile.findUnique({
+    where: { userId: user.id },
+    select: { id: true },
+  });
+  if (!workerProfile) {
+    return { success: false, error: "Worker profile not found." };
+  }
+
   const filePath = `${user.id}/cv.pdf`;
   await supabase.storage.from("cvs").remove([filePath]);
 
@@ -309,10 +408,20 @@ export async function sendPhoneOtp(
   if (authErr || !user) return { success: false, error: "Not authenticated" };
 
   // Normalise: ensure +977 country code for Nepal if no + prefix
-  const cleaned = phone.replace(/[\s-]/g, "");
-  const normalisedPhone = cleaned.startsWith("+") ? cleaned : `+977${cleaned.replace(/^0/, "")}`;
+  const normalisedPhone = normalizeNepaliPhone(phone);
+  if (!normalisedPhone || normalisedPhone.length < 10) {
+    return { success: false, error: "Please enter a valid Nepali mobile number." };
+  }
 
   try {
+    // Check uniqueness BEFORE dispatching SMS OTP
+    const existing = await prisma.user.findFirst({
+      where: { phone: normalisedPhone, NOT: { id: user.id } },
+    });
+    if (existing) {
+      return { success: false, error: "This phone number is already in use by another account." };
+    }
+
     const timeoutPromise = new Promise<{ error: { message: string } }>((resolve) =>
       setTimeout(
         () =>
@@ -326,7 +435,7 @@ export async function sendPhoneOtp(
       )
     );
 
-    const otpPromise = supabase.auth.signInWithOtp({
+    const otpPromise = supabase.auth.updateUser({
       phone: normalisedPhone,
     });
 
@@ -341,14 +450,10 @@ export async function sendPhoneOtp(
       return { success: false, error: userMsg };
     }
 
-    // Store the normalised phone on the user row so it's ready after verification
-    const existing = await prisma.user.findFirst({
-      where: { phone: normalisedPhone, NOT: { id: user.id } },
+    await prisma.user.update({
+      where: { id: user.id },
+      data: { phone: normalisedPhone, phoneVerified: false },
     });
-    if (existing) {
-      return { success: false, error: "This phone number is already in use by another account." };
-    }
-    await prisma.user.update({ where: { id: user.id }, data: { phone: normalisedPhone } });
 
     return { success: true };
   } catch (err) {
@@ -366,9 +471,16 @@ export async function verifyPhoneOtp(
   const { data: { user }, error: authErr } = await supabase.auth.getUser();
   if (authErr || !user) return { success: false, error: "Not authenticated" };
 
-  const normalisedPhone = phone.startsWith("+") ? phone : `+977${phone.replace(/^0/, "")}`;
+  const normalisedPhone = normalizeNepaliPhone(phone);
 
   try {
+    const dbUser = await prisma.user.findUnique({
+      where: { id: user.id },
+      select: { phone: true },
+    });
+    if (!dbUser || dbUser.phone !== normalisedPhone) {
+      return { success: false, error: "Phone number does not match the pending OTP request." };
+    }
     const timeoutPromise = new Promise<{ error: { message: string } }>((resolve) =>
       setTimeout(
         () =>
@@ -384,7 +496,7 @@ export async function verifyPhoneOtp(
     const verifyPromise = supabase.auth.verifyOtp({
       phone: normalisedPhone,
       token,
-      type: "sms",
+      type: "phone_change",
     });
 
     const { error } = await Promise.race([verifyPromise, timeoutPromise]);
@@ -444,12 +556,20 @@ const userWithProfileInclude = {
                   address: true,
                   profilePhotoUrl: true,
                   cvUrl: true,
+                  kycStatus: true,
                 },
               },
               _count: {
                 select: {
                   reviewsReceived: true,
-                  applications: true,
+                  applications: {
+                    where: {
+                      OR: [
+                        { status: ApplicationStatus.COMPLETED },
+                        { status: ApplicationStatus.ACCEPTED, job: { status: JobStatus.COMPLETED } },
+                      ],
+                    },
+                  },
                 },
               },
             },
@@ -580,7 +700,7 @@ export async function getPublicWorkers(filters?: {
   availableOnly?: boolean;
   verifiedOnly?: boolean;
 }) {
-  const where: any = {
+  const where: Prisma.WorkerProfileWhereInput = {
     // Only genuine workers should appear in public directory, never admins or platform staff
     user: {
       role: "WORKER",
@@ -620,6 +740,9 @@ export async function getPublicWorkers(filters?: {
   if (filters?.verifiedOnly) {
     where.kycStatus = "VERIFIED";
   }
+
+  const supabase = await createClient();
+  const { data: { user } } = await supabase.auth.getUser();
 
   try {
     const workers = await prisma.workerProfile.findMany({
@@ -669,7 +792,6 @@ export async function getPublicWorkers(filters?: {
                 createdAt: true,
                 author: {
                   select: {
-                    email: true,
                     recruiterProfile: {
                       select: { name: true, businessName: true },
                     },
@@ -686,7 +808,14 @@ export async function getPublicWorkers(filters?: {
             },
             _count: {
               select: {
-                applications: true,
+                applications: {
+                  where: {
+                    OR: [
+                      { status: ApplicationStatus.COMPLETED },
+                      { status: ApplicationStatus.ACCEPTED, job: { status: "COMPLETED" } },
+                    ],
+                  },
+                },
                 reviewsReceived: true,
               },
             },
@@ -694,7 +823,33 @@ export async function getPublicWorkers(filters?: {
         },
       },
     });
-    return workers;
+
+    const nowMs = Date.now();
+    const sanitized = workers.map((w) => {
+      const activeFeatured =
+        w.isFeatured &&
+        !!w.featuredUntil &&
+        new Date(w.featuredUntil).getTime() > nowMs;
+      return {
+        ...w,
+        isFeatured: activeFeatured,
+        user: {
+          ...w.user,
+          email: user ? w.user.email : "",
+          phone: user ? w.user.phone : null,
+          reviewsReceived: w.user.reviewsReceived.map((rev) => ({
+            ...rev,
+            author: {
+              ...rev.author,
+              email: "",
+            },
+          })),
+        },
+      };
+    });
+
+    sanitized.sort((a, b) => Number(b.isFeatured) - Number(a.isFeatured));
+    return sanitized;
   } catch (err) {
     console.error("Failed to fetch workers:", err);
     return [];
@@ -840,6 +995,9 @@ export async function submitKycVerification(data: {
   if (!data.documentNumber || !data.documentNumber.trim()) {
     return { success: false, error: "Document number is required." };
   }
+  if (!isSafeImageRef(data.documentUrl)) {
+    return { success: false, error: "Invalid KYC document URL." };
+  }
 
   try {
     const dbUser = await prisma.user.findUnique({
@@ -851,6 +1009,10 @@ export async function submitKycVerification(data: {
 
     // Submit for Admin Verification review (sets status: PENDING for operator review)
     if (dbUser.role === "WORKER") {
+      const existingProfile = await prisma.workerProfile.findUnique({ where: { userId: user.id }, select: { id: true } });
+      if (!existingProfile) {
+        return { success: false, error: "Please complete your worker profile before submitting KYC." };
+      }
       await prisma.workerProfile.update({
         where: { userId: user.id },
         data: {
@@ -861,7 +1023,11 @@ export async function submitKycVerification(data: {
           kycVerifiedAt: null,
         },
       });
-    } else {
+    } else if (dbUser.role === "RECRUITER") {
+      const existingProfile = await prisma.recruiterProfile.findUnique({ where: { userId: user.id }, select: { id: true } });
+      if (!existingProfile) {
+        return { success: false, error: "Please complete your recruiter profile before submitting KYC." };
+      }
       await prisma.recruiterProfile.update({
         where: { userId: user.id },
         data: {
@@ -872,6 +1038,8 @@ export async function submitKycVerification(data: {
           kycVerifiedAt: null,
         },
       });
+    } else {
+      return { success: false, error: "KYC verification is only applicable to worker and recruiter accounts." };
     }
 
     revalidatePath("/dashboard");
@@ -962,6 +1130,29 @@ export async function getWorkerById(workerId: string) {
 
     if (!worker || !worker.workerProfile) return null;
 
+    const isOwner = user?.id === worker.id;
+    const activeFeatured =
+      worker.workerProfile.isFeatured &&
+      !!worker.workerProfile.featuredUntil &&
+      new Date(worker.workerProfile.featuredUntil).getTime() > Date.now();
+
+    const sanitizedWorker = {
+      ...worker,
+      email: isOwner ? worker.email : "",
+      phone: user ? worker.phone : null,
+      workerProfile: {
+        ...worker.workerProfile,
+        isFeatured: activeFeatured,
+      },
+      reviewsReceived: worker.reviewsReceived.map((rev) => ({
+        ...rev,
+        author: {
+          ...rev.author,
+          email: "",
+        },
+      })),
+    };
+
     let recruiterOpenJobs: { id: string; title: string; category: string; budget: number | null }[] = [];
     let isRecruiter = false;
 
@@ -983,8 +1174,8 @@ export async function getWorkerById(workerId: string) {
     }
 
     return {
-      worker,
-      isOwner: user?.id === worker.id,
+      worker: sanitizedWorker,
+      isOwner,
       isRecruiter,
       recruiterOpenJobs,
       currentUserId: user?.id || null,

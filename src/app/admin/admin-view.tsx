@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition, useMemo } from "react";
+import { useState, useTransition, useMemo, useRef, useEffect } from "react";
 import Link from "next/link";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
@@ -422,10 +422,18 @@ export default function AdminView({
 
   // Notifications / Feedback Toast
   const [toastMessage, setToastMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
+  }, []);
 
   const showToast = (text: string, type: "success" | "error" = "success") => {
     setToastMessage({ text, type });
-    setTimeout(() => setToastMessage(null), 4000);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToastMessage(null), 4000);
   };
 
   // ─────────────────────────────────────────────────────────────────────────────
@@ -515,6 +523,16 @@ export default function AdminView({
   const [selectedDispute, setSelectedDispute] = useState<AdminDispute | null>(
     initialDisputes.length > 0 ? initialDisputes[0] : null
   );
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setSelectedDispute((prev) => {
+        if (!initialDisputes.length) return null;
+        if (!prev) return initialDisputes[0];
+        return initialDisputes.find((d) => d.id === prev.id) || initialDisputes[0];
+      });
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [initialDisputes]);
   const [disputeSearch, setDisputeSearch] = useState("");
   const [strikeModalUser, setStrikeModalUser] = useState<{ id: string; name: string } | null>(null);
   const [strikeReason, setStrikeReason] = useState("");
@@ -587,11 +605,30 @@ export default function AdminView({
   const [txTypeFilter, setTxTypeFilter] = useState<string>("ALL");
   const [txGatewayFilter, setTxGatewayFilter] = useState<string>("ALL");
   const [showManualTxModal, setShowManualTxModal] = useState(false);
+  const [manualTxForm, setManualTxForm] = useState<{
+    userId: string;
+    type: TransactionType;
+    amount: number;
+    gateway: PaymentGateway;
+    gatewayRef: string;
+    status: PaymentStatus;
+    jobId: string;
+    durationDays: number;
+  }>({
+    userId: initialUsers.find((u) => u.role === "WORKER")?.id || initialUsers[0]?.id || "",
+    type: "FEATURE_PROFILE",
+    amount: 350,
+    gateway: "ESEWA",
+    gatewayRef: "",
+    status: "COMPLETED",
+    jobId: "",
+    durationDays: 14,
+  });
   const [showVatReceiptModal, setShowVatReceiptModal] = useState<AdminTransaction | null>(null);
   const [boostPricingForm, setBoostPricingForm] = useState({
-    boost3Days: 250,
-    boost7Days: 500,
-    feature30Days: 1500,
+    boost3Days: 150,
+    boost7Days: 250,
+    feature30Days: 600,
   });
 
   const filteredTransactions = useMemo(() => {
@@ -815,6 +852,37 @@ export default function AdminView({
         router.refresh();
       } else {
         showToast(res.error || "Failed to delete review", "error");
+      }
+    });
+  };
+
+  const handleCreateManualTx = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!manualTxForm.userId || manualTxForm.amount <= 0) {
+      showToast("Please select a user and enter a valid amount.", "error");
+      return;
+    }
+    if (manualTxForm.type === "BOOST_JOB" && !manualTxForm.jobId) {
+      showToast("Please select a job to boost.", "error");
+      return;
+    }
+    startTransition(async () => {
+      const res = await createManualTransactionByAdmin({
+        userId: manualTxForm.userId,
+        type: manualTxForm.type,
+        amount: manualTxForm.amount,
+        gateway: manualTxForm.gateway,
+        gatewayRef: manualTxForm.gatewayRef.trim() || undefined,
+        status: manualTxForm.status,
+        jobId: manualTxForm.type === "BOOST_JOB" ? manualTxForm.jobId : undefined,
+        durationDays: manualTxForm.durationDays,
+      });
+      if (res.success) {
+        showToast("Manual transaction recorded successfully! 💳");
+        setShowManualTxModal(false);
+        router.refresh();
+      } else {
+        showToast(res.error || "Failed to record manual transaction", "error");
       }
     });
   };
@@ -2668,17 +2736,21 @@ export default function AdminView({
               <div className="flex items-center justify-end gap-2">
                 <button
                   type="button"
-                  onClick={() => setStrikeModalUser(null)}
-                  className="px-4 py-2 text-xs font-semibold text-slate-500"
+                  onClick={() => {
+                    setStrikeModalUser(null);
+                    setStrikeReason("");
+                  }}
+                  className="px-4 py-2 text-xs font-semibold text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="button"
                   onClick={handleIssueWarningStrike}
-                  className="px-4 py-2 text-xs font-bold bg-rose-600 text-white rounded-xl"
+                  disabled={isPending || !strikeReason.trim()}
+                  className="px-4 py-2 text-xs font-bold bg-rose-600 text-white rounded-xl hover:bg-rose-700 disabled:opacity-50 cursor-pointer"
                 >
-                  Confirm Strike
+                  {isPending ? "Sending..." : "Confirm Strike"}
                 </button>
               </div>
             </motion.div>
@@ -2727,17 +2799,21 @@ export default function AdminView({
               <div className="flex items-center justify-end gap-2">
                 <button
                   type="button"
-                  onClick={() => setResolveJobModal(null)}
-                  className="px-4 py-2 text-xs font-semibold text-slate-500"
+                  onClick={() => {
+                    setResolveJobModal(null);
+                    setResolveNotes("");
+                  }}
+                  className="px-4 py-2 text-xs font-semibold text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="button"
                   onClick={handleResolveDispute}
-                  className="px-4 py-2 text-xs font-bold bg-orange-600 text-white rounded-xl"
+                  disabled={isPending}
+                  className="px-4 py-2 text-xs font-bold bg-orange-600 text-white rounded-xl hover:bg-orange-700 disabled:opacity-50 cursor-pointer"
                 >
-                  Apply Settlement
+                  {isPending ? "Resolving..." : "Apply Settlement"}
                 </button>
               </div>
             </motion.div>
@@ -2806,7 +2882,7 @@ export default function AdminView({
               <div className="space-y-2 text-xs text-slate-600 dark:text-slate-400">
                 <p><span className="font-bold">Receipt ID:</span> {showVatReceiptModal.id}</p>
                 <p><span className="font-bold">Issued To:</span> {showVatReceiptModal.user.email}</p>
-                <p><span className="font-bold">Item:</span> {showVatReceiptModal.type} (7 Days)</p>
+                <p><span className="font-bold">Item:</span> {showVatReceiptModal.type === "BOOST_JOB" ? `Job Boost${showVatReceiptModal.job?.title ? ` — ${showVatReceiptModal.job.title}` : ""}` : "Worker Profile Spotlight"}</p>
                 <p><span className="font-bold">Gateway Ref:</span> {showVatReceiptModal.gatewayRef || "N/A"}</p>
                 <p><span className="font-bold">Amount:</span> Rs. {showVatReceiptModal.amount} NPR</p>
                 <p><span className="font-bold">Status:</span> {showVatReceiptModal.status}</p>
@@ -2851,6 +2927,430 @@ export default function AdminView({
                 <img src={previewDocUrl} alt="KYC Document Preview" className="max-h-[60vh] w-auto object-contain rounded-lg shadow-sm" />
               </div>
             </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Role Change Modal */}
+      <AnimatePresence>
+        {roleChangeTarget && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.95 }}
+              className="max-w-md w-full bg-white dark:bg-slate-900 rounded-2xl p-6 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4"
+            >
+              <h4 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+                <UserCheck className="w-5 h-5 text-orange-600" />
+                <span>Update User Role</span>
+              </h4>
+              <p className="text-xs text-slate-600 dark:text-slate-400">
+                Change account role for <span className="font-bold text-slate-900 dark:text-white">{roleChangeTarget.user.email}</span> (currently <span className="font-bold">{roleChangeTarget.user.role}</span>):
+              </p>
+              <select
+                value={roleChangeTarget.newRole}
+                onChange={(e) =>
+                  setRoleChangeTarget({
+                    ...roleChangeTarget,
+                    newRole: e.target.value as UserRole,
+                  })
+                }
+                className="w-full px-3 py-2 text-xs font-semibold rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white"
+              >
+                <option value="WORKER">WORKER</option>
+                <option value="RECRUITER">RECRUITER</option>
+                <option value="ADMIN">ADMIN</option>
+              </select>
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setRoleChangeTarget(null)}
+                  className="px-4 py-2 text-xs font-semibold text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleUpdateRole}
+                  disabled={isPending}
+                  className="px-4 py-2 text-xs font-bold bg-orange-600 text-white rounded-xl hover:bg-orange-700 disabled:opacity-50 cursor-pointer"
+                >
+                  {isPending ? "Updating..." : "Confirm Role Change"}
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Delete User Modal */}
+      <AnimatePresence>
+        {deleteUserTarget && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.95 }}
+              className="max-w-md w-full bg-white dark:bg-slate-900 rounded-2xl p-6 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4"
+            >
+              <h4 className="text-base font-extrabold text-rose-600 flex items-center gap-2">
+                <Trash2 className="w-5 h-5" />
+                <span>Delete User Account</span>
+              </h4>
+              <p className="text-xs text-slate-600 dark:text-slate-400">
+                Permanently delete user <span className="font-bold text-slate-900 dark:text-white">{deleteUserTarget.email}</span>? All profiles, jobs, applications, and messages tied to this account will be deleted.
+              </p>
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setDeleteUserTarget(null)}
+                  className="px-4 py-2 text-xs font-semibold text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDeleteUser}
+                  disabled={isPending}
+                  className="px-4 py-2 text-xs font-bold bg-rose-600 text-white rounded-xl hover:bg-rose-700 disabled:opacity-50 cursor-pointer"
+                >
+                  {isPending ? "Deleting..." : "Permanently Delete"}
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Reject KYC Modal */}
+      <AnimatePresence>
+        {rejectKycTarget && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.95 }}
+              className="max-w-md w-full bg-white dark:bg-slate-900 rounded-2xl p-6 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4"
+            >
+              <h4 className="text-base font-extrabold text-rose-600 flex items-center gap-2">
+                <XCircle className="w-5 h-5" />
+                <span>Reject KYC Verification</span>
+              </h4>
+              <p className="text-xs text-slate-600 dark:text-slate-400">
+                Provide rejection reason for <span className="font-bold text-slate-900 dark:text-white">{rejectKycTarget.name}</span> ({rejectKycTarget.email}).
+              </p>
+              <textarea
+                rows={3}
+                value={rejectFeedback}
+                onChange={(e) => setRejectFeedback(e.target.value)}
+                placeholder="e.g., Document photo is blurry or ID number does not match..."
+                className="w-full p-2.5 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white"
+              />
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRejectKycTarget(null);
+                    setRejectFeedback("");
+                  }}
+                  className="px-4 py-2 text-xs font-semibold text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleReviewKyc(rejectKycTarget, "REJECTED", rejectFeedback.trim() || undefined)}
+                  disabled={isPending}
+                  className="px-4 py-2 text-xs font-bold bg-rose-600 text-white rounded-xl hover:bg-rose-700 disabled:opacity-50 cursor-pointer"
+                >
+                  {isPending ? "Rejecting..." : "Confirm Reject"}
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Delete / Shield Review Modal */}
+      <AnimatePresence>
+        {deleteReviewTarget && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.95 }}
+              className="max-w-md w-full bg-white dark:bg-slate-900 rounded-2xl p-6 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4"
+            >
+              <h4 className="text-base font-extrabold text-rose-600 flex items-center gap-2">
+                <Shield className="w-5 h-5" />
+                <span>Shield / Remove Review</span>
+              </h4>
+              <p className="text-xs text-slate-600 dark:text-slate-400">
+                Remove this {deleteReviewTarget.rating}★ review and automatically recalculate the worker&apos;s rating?
+              </p>
+              {deleteReviewTarget.comment && (
+                <p className="text-xs italic p-3 rounded-xl bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+                  &ldquo;{deleteReviewTarget.comment}&rdquo;
+                </p>
+              )}
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setDeleteReviewTarget(null)}
+                  className="px-4 py-2 text-xs font-semibold text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDeleteReview}
+                  disabled={isPending}
+                  className="px-4 py-2 text-xs font-bold bg-rose-600 text-white rounded-xl hover:bg-rose-700 disabled:opacity-50 cursor-pointer"
+                >
+                  {isPending ? "Removing..." : "Confirm Remove"}
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Add Category Modal */}
+      <AnimatePresence>
+        {showAddCategoryModal && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.95 }}
+              className="max-w-md w-full bg-white dark:bg-slate-900 rounded-2xl p-6 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4"
+            >
+              <h4 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+                <Layers className="w-5 h-5 text-orange-600" />
+                <span>Add Skill / Service Category</span>
+              </h4>
+              <div className="space-y-3">
+                <div>
+                  <label className="block text-xs font-bold mb-1">Category Name (English)</label>
+                  <input
+                    type="text"
+                    value={newCatForm.name}
+                    onChange={(e) => setNewCatForm((p) => ({ ...p, name: e.target.value }))}
+                    placeholder="e.g., HVAC Technician"
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold mb-1">Category Name (Nepali)</label>
+                  <input
+                    type="text"
+                    value={newCatForm.nameNe}
+                    onChange={(e) => setNewCatForm((p) => ({ ...p, nameNe: e.target.value }))}
+                    placeholder="e.g., एसी तथा कुलर मर्मत"
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold mb-1">Recommended Hourly Rate (NPR)</label>
+                  <input
+                    type="number"
+                    min={100}
+                    value={newCatForm.rate}
+                    onChange={(e) => setNewCatForm((p) => ({ ...p, rate: Number(e.target.value) || 500 }))}
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                  />
+                </div>
+              </div>
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowAddCategoryModal(false)}
+                  className="px-4 py-2 text-xs font-semibold text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!newCatForm.name.trim()) {
+                      showToast("Category name is required", "error");
+                      return;
+                    }
+                    setCategoriesList((prev) => [
+                      ...prev,
+                      {
+                        id: `cat-${Date.now()}`,
+                        name: newCatForm.name.trim(),
+                        nameNe: newCatForm.nameNe.trim() || newCatForm.name.trim(),
+                        rate: newCatForm.rate || 500,
+                        active: true,
+                      },
+                    ]);
+                    setNewCatForm({ name: "", nameNe: "", rate: 500 });
+                    setShowAddCategoryModal(false);
+                    showToast("Category added to manager!");
+                  }}
+                  className="px-4 py-2 text-xs font-bold bg-orange-600 text-white rounded-xl hover:bg-orange-700 cursor-pointer"
+                >
+                  Add Category
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Manual Transaction / Record Boost Modal */}
+      <AnimatePresence>
+        {showManualTxModal && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+            <motion.form
+              onSubmit={handleCreateManualTx}
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.95 }}
+              className="max-w-md w-full bg-white dark:bg-slate-900 rounded-2xl p-6 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4"
+            >
+              <h4 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+                <Sparkles className="w-5 h-5 text-orange-600" />
+                <span>Record Manual Transaction / Boost</span>
+              </h4>
+              <div className="space-y-3 text-xs">
+                <div>
+                  <label className="block font-bold mb-1">User Account</label>
+                  <select
+                    value={manualTxForm.userId}
+                    onChange={(e) => setManualTxForm((p) => ({ ...p, userId: e.target.value }))}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                  >
+                    {(manualTxForm.type === "FEATURE_PROFILE"
+                      ? initialUsers.filter((u) => u.role === "WORKER")
+                      : initialUsers
+                    ).map((u) => (
+                      <option key={u.id} value={u.id}>
+                        {u.workerProfile?.name || u.recruiterProfile?.name || u.email} ({u.role})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-bold mb-1">Type</label>
+                    <select
+                      value={manualTxForm.type}
+                      onChange={(e) => {
+                        const nextType = e.target.value as TransactionType;
+                        const compatibleUsers =
+                          nextType === "FEATURE_PROFILE"
+                            ? initialUsers.filter((u) => u.role === "WORKER")
+                            : initialUsers;
+                        setManualTxForm((p) => ({
+                          ...p,
+                          type: nextType,
+                          userId: compatibleUsers.some((u) => u.id === p.userId)
+                            ? p.userId
+                            : compatibleUsers[0]?.id || "",
+                        }));
+                      }}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                    >
+                      <option value="FEATURE_PROFILE">FEATURE_PROFILE</option>
+                      <option value="BOOST_JOB">BOOST_JOB</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-bold mb-1">Gateway</label>
+                    <select
+                      value={manualTxForm.gateway}
+                      onChange={(e) => setManualTxForm((p) => ({ ...p, gateway: e.target.value as PaymentGateway }))}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                    >
+                      <option value="ESEWA">eSewa</option>
+                      <option value="KHALTI">Khalti</option>
+                    </select>
+                  </div>
+                </div>
+                {manualTxForm.type === "BOOST_JOB" && (
+                  <div>
+                    <label className="block font-bold mb-1">Target Job</label>
+                    <select
+                      value={manualTxForm.jobId}
+                      onChange={(e) => setManualTxForm((p) => ({ ...p, jobId: e.target.value }))}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                    >
+                      <option value="">Select a job...</option>
+                      {initialJobs.map((j) => (
+                        <option key={j.id} value={j.id}>
+                          {j.title} ({j.status})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <label className="block font-bold mb-1">Amount (NPR)</label>
+                    <input
+                      type="number"
+                      min={1}
+                      value={manualTxForm.amount}
+                      onChange={(e) => setManualTxForm((p) => ({ ...p, amount: Number(e.target.value) || 0 }))}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold mb-1">Days</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={365}
+                      value={manualTxForm.durationDays}
+                      onChange={(e) => setManualTxForm((p) => ({ ...p, durationDays: Number(e.target.value) || 7 }))}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold mb-1">Status</label>
+                    <select
+                      value={manualTxForm.status}
+                      onChange={(e) => setManualTxForm((p) => ({ ...p, status: e.target.value as PaymentStatus }))}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                    >
+                      <option value="COMPLETED">COMPLETED</option>
+                      <option value="PENDING">PENDING</option>
+                      <option value="FAILED">FAILED</option>
+                    </select>
+                  </div>
+                </div>
+                <div>
+                  <label className="block font-bold mb-1">Gateway Ref (Optional)</label>
+                  <input
+                    type="text"
+                    value={manualTxForm.gatewayRef}
+                    onChange={(e) => setManualTxForm((p) => ({ ...p, gatewayRef: e.target.value }))}
+                    placeholder="Auto-generated if left blank"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                  />
+                </div>
+              </div>
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowManualTxModal(false)}
+                  className="px-4 py-2 text-xs font-semibold text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isPending}
+                  className="px-4 py-2 text-xs font-bold bg-orange-600 text-white rounded-xl hover:bg-orange-700 disabled:opacity-50 cursor-pointer"
+                >
+                  {isPending ? "Saving..." : "Record Transaction"}
+                </button>
+              </div>
+            </motion.form>
           </div>
         )}
       </AnimatePresence>

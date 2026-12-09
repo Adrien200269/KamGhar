@@ -1,6 +1,30 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { prisma } from "@/lib/prisma";
+import { getSiteUrl } from "@/lib/site-url";
+
+function sanitizeNextPath(raw: string | null): string {
+  if (!raw) return "/dashboard";
+  const trimmed = raw.trim();
+  // Must be a strictly relative path starting with single '/' (no '//', '/\', '@', or control chars)
+  if (
+    !trimmed.startsWith("/") ||
+    trimmed.startsWith("//") ||
+    trimmed.startsWith("/\\") ||
+    /[\r\n]/.test(trimmed)
+  ) {
+    return "/dashboard";
+  }
+  try {
+    const parsed = new URL(trimmed, "https://kamghar.local");
+    if (parsed.origin !== "https://kamghar.local") {
+      return "/dashboard";
+    }
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  } catch {
+    return "/dashboard";
+  }
+}
 
 /**
  * Handles auth callbacks for:
@@ -12,15 +36,10 @@ export async function GET(request: NextRequest) {
   const requestUrl = new URL(request.url);
   const code = requestUrl.searchParams.get("code");
   const type = requestUrl.searchParams.get("type");
-  const next = requestUrl.searchParams.get("next") ?? "/dashboard";
+  const next = sanitizeNextPath(requestUrl.searchParams.get("next"));
   const roleParam = requestUrl.searchParams.get("role");
 
-  // Ensure origin matches the public host in production/reverse proxies (e.g. Vercel)
-  const forwardedHost = request.headers.get("x-forwarded-host");
-  const forwardedProto = request.headers.get("x-forwarded-proto") || "https";
-  const origin = forwardedHost
-    ? `${forwardedProto}://${forwardedHost}`
-    : requestUrl.origin;
+  const origin = await getSiteUrl().catch(() => requestUrl.origin);
 
   if (code) {
     const supabase = await createClient();
@@ -93,8 +112,8 @@ export async function GET(request: NextRequest) {
 
             // Redirect new OAuth users directly to onboarding to complete their profile
             return NextResponse.redirect(`${origin}/onboarding`);
-          } else {
-            // Existing user: check if their profile exists, else complete onboarding
+          } else if (existingUser.role !== "ADMIN") {
+            // Existing worker/recruiter: check if their profile exists, else complete onboarding
             const hasProfile =
               existingUser.role === "WORKER"
                 ? Boolean(existingUser.workerProfile)

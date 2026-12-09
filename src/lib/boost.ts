@@ -79,7 +79,7 @@ export function getRemainingBoostInfo(
       shortFormatted = `${hours}h ${minutes}m left`;
       badgeLabel = `${hours}h left`;
     }
-  } else {
+  } else if (minutes > 0) {
     if (lang === "ne") {
       formatted = `${minutes} मिनेट बाँकी`;
       shortFormatted = `${minutes}m`;
@@ -88,6 +88,16 @@ export function getRemainingBoostInfo(
       formatted = `${minutes} min left`;
       shortFormatted = `${minutes}m left`;
       badgeLabel = `${minutes}m left`;
+    }
+  } else {
+    if (lang === "ne") {
+      formatted = "१ मिनेटभन्दा कम बाँकी";
+      shortFormatted = "< 1m";
+      badgeLabel = "< 1m बाँकी";
+    } else {
+      formatted = "< 1 min left";
+      shortFormatted = "< 1m left";
+      badgeLabel = "< 1m left";
     }
   }
 

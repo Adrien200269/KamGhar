@@ -228,8 +228,16 @@ const UuidSchema = z.string().uuid();
 export async function recordAdImpression(adId: string): Promise<void> {
   if (!UuidSchema.safeParse(adId).success) return;
   try {
-    await prisma.advertisement.update({
-      where: { id: adId },
+    const now = new Date();
+    await prisma.advertisement.updateMany({
+      where: {
+        id: adId,
+        isActive: true,
+        AND: [
+          { OR: [{ startsAt: null }, { startsAt: { lte: now } }] },
+          { OR: [{ endsAt: null }, { endsAt: { gte: now } }] },
+        ],
+      },
       data: { impressions: { increment: 1 } },
     });
   } catch {
@@ -240,8 +248,16 @@ export async function recordAdImpression(adId: string): Promise<void> {
 export async function recordAdClick(adId: string): Promise<void> {
   if (!UuidSchema.safeParse(adId).success) return;
   try {
-    await prisma.advertisement.update({
-      where: { id: adId },
+    const now = new Date();
+    await prisma.advertisement.updateMany({
+      where: {
+        id: adId,
+        isActive: true,
+        AND: [
+          { OR: [{ startsAt: null }, { startsAt: { lte: now } }] },
+          { OR: [{ endsAt: null }, { endsAt: { gte: now } }] },
+        ],
+      },
       data: { clicks: { increment: 1 } },
     });
   } catch {
@@ -292,6 +308,12 @@ export async function createAdByAdmin(
   }
 
   const data = parsed.data;
+  if (data.startsAt && data.startsAt.trim() && !parseOptionalDate(data.startsAt, false)) {
+    return { success: false, error: "Invalid start date." };
+  }
+  if (data.endsAt && data.endsAt.trim() && !parseOptionalDate(data.endsAt, true)) {
+    return { success: false, error: "Invalid end date." };
+  }
 
   try {
     const created = await prisma.advertisement.create({
@@ -347,6 +369,12 @@ export async function updateAdByAdmin(
   }
 
   const data = parsed.data;
+  if (data.startsAt && data.startsAt.trim() && !parseOptionalDate(data.startsAt, false)) {
+    return { success: false, error: "Invalid start date." };
+  }
+  if (data.endsAt && data.endsAt.trim() && !parseOptionalDate(data.endsAt, true)) {
+    return { success: false, error: "Invalid end date." };
+  }
 
   try {
     const updated = await prisma.advertisement.update({

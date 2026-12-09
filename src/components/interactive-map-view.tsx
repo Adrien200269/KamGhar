@@ -20,6 +20,28 @@ import type { Map, Marker } from "maplibre-gl";
 import { calculateHaversineDistanceKm, formatDistance, DEFAULT_MAP_CENTER } from "@/lib/geo";
 import { useLanguage } from "./language-provider";
 
+function escapeHtmlText(val: string): string {
+  return val
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function sanitizeImageUrl(url?: string | null): string | null {
+  if (!url) return null;
+  try {
+    const parsed = new URL(url, "https://kamghar.local");
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return url;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 export type MapDiscoveryItem = {
   id: string;
   type: "JOB" | "WORKER";
@@ -140,8 +162,10 @@ export default function InteractiveMapView({
   // Update User Location Marker
   useEffect(() => {
     if (!mapRef.current || !mapLoaded) return;
+    let cancelled = false;
 
     import("maplibre-gl").then((ml) => {
+      if (cancelled || !mapRef.current) return;
       const maplibregl = ml;
 
       if (userMarkerRef.current) {
@@ -161,18 +185,24 @@ export default function InteractiveMapView({
 
         const marker = new maplibregl.Marker({ element: el })
           .setLngLat([userLocation.lng, userLocation.lat])
-          .addTo(mapRef.current!);
+          .addTo(mapRef.current);
 
         userMarkerRef.current = marker;
       }
     });
+
+    return () => {
+      cancelled = true;
+    };
   }, [userLocation, mapLoaded]);
 
   // Render & Update Markers for Items
   useEffect(() => {
     if (!mapRef.current || !mapLoaded) return;
+    let cancelled = false;
 
     import("maplibre-gl").then((ml) => {
+      if (cancelled || !mapRef.current) return;
       const maplibregl = ml;
 
       // Clear existing markers
@@ -180,6 +210,7 @@ export default function InteractiveMapView({
       markersRef.current = [];
 
       validItems.forEach((item) => {
+        if (!mapRef.current) return;
         const isJob = item.type === "JOB";
         const el = document.createElement("div");
         el.className =
@@ -191,6 +222,10 @@ export default function InteractiveMapView({
             : item.isFeatured
             ? "bg-amber-500 border-amber-600 text-white"
             : "bg-orange-500 border-orange-600 text-white";
+
+          const labelText = item.price
+            ? `Rs ${item.price}`
+            : escapeHtmlText(item.category?.slice(0, 10) || "Job");
 
           el.innerHTML = `
             <div class="relative flex items-center justify-center">
@@ -204,7 +239,7 @@ export default function InteractiveMapView({
               }
               <div class="px-2 py-1 rounded-full ${bgCol} border-2 shadow-md flex items-center gap-1 text-[11px] font-bold">
                 ${item.isUrgent ? "🔥" : "💼"}
-                <span>${item.price ? `Rs ${item.price}` : item.category?.slice(0, 10) || "Job"}</span>
+                <span>${labelText}</span>
               </div>
               <div class="w-0 h-0 border-l-[5px] border-l-transparent border-r-[5px] border-r-transparent border-t-[5px] border-t-orange-600 mx-auto -mt-0.5"></div>
             </div>
@@ -216,14 +251,17 @@ export default function InteractiveMapView({
             : item.isFeatured
             ? "border-amber-500"
             : "border-orange-500";
+          const safePhoto = sanitizeImageUrl(item.photoUrl);
+          const safeInitials = escapeHtmlText(item.title.slice(0, 2).toUpperCase());
+          const safeFirstWord = escapeHtmlText(item.title.split(" ")[0] || "Worker");
 
           el.innerHTML = `
             <div class="relative flex flex-col items-center">
               <div class="relative w-8 h-8 rounded-full border-2 ${borderColor} bg-white dark:bg-slate-900 shadow-lg overflow-hidden flex items-center justify-center text-[11px] font-bold text-slate-800 dark:text-slate-100">
                 ${
-                  item.photoUrl
-                    ? `<img src="${item.photoUrl}" class="w-full h-full object-cover" alt="" />`
-                    : `<span>${item.title.slice(0, 2).toUpperCase()}</span>`
+                  safePhoto
+                    ? `<img src="${escapeHtmlText(safePhoto)}" class="w-full h-full object-cover" alt="" />`
+                    : `<span>${safeInitials}</span>`
                 }
               </div>
               ${
@@ -232,7 +270,7 @@ export default function InteractiveMapView({
                   : ""
               }
               <div class="px-1.5 py-0.5 bg-slate-900 text-white rounded text-[9px] font-semibold mt-0.5 shadow-sm max-w-[80px] truncate">
-                ${item.title.split(" ")[0]}
+                ${safeFirstWord}
               </div>
             </div>
           `;
@@ -251,13 +289,13 @@ export default function InteractiveMapView({
 
         const marker = new maplibregl.Marker({ element: el })
           .setLngLat([item.longitude, item.latitude])
-          .addTo(mapRef.current!);
+          .addTo(mapRef.current);
 
         markersRef.current.push(marker);
       });
 
       // Fit bounds if multiple items and no specific center forced
-      if (validItems.length > 1 && !selectedItem) {
+      if (validItems.length > 1) {
         const bounds = new maplibregl.LngLatBounds();
         validItems.forEach((it) => bounds.extend([it.longitude, it.latitude]));
         if (userLocation) {
@@ -266,7 +304,11 @@ export default function InteractiveMapView({
         mapRef.current?.fitBounds(bounds, { padding: 50, maxZoom: 14 });
       }
     });
-  }, [validItems, mapLoaded]);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [validItems, mapLoaded, userLocation]);
 
   // Center on user position
   const handleRecenter = () => {

@@ -22,7 +22,9 @@ export function cleanEnvVal(val?: string | null): string {
 }
 
 export function getEsewaProductCode(): string {
-  return cleanEnvVal(process.env.ESEWA_PRODUCT_CODE) || "EPAYTEST";
+  const configured = cleanEnvVal(process.env.ESEWA_PRODUCT_CODE);
+  if (configured) return configured;
+  return process.env.NODE_ENV === "production" ? "" : "EPAYTEST";
 }
 
 export function getEsewaSecretKey(): string {
@@ -37,11 +39,13 @@ export function getEsewaSecretKey(): string {
     }
   }
 
-  return configured || "8gBm/:&EnhH.1/q";
+  return configured || (process.env.NODE_ENV === "production" ? "" : "8gBm/:&EnhH.1/q");
 }
 
 export function isEsewaConfigured(): boolean {
-  // Always true: defaults to standard sandbox EPAYTEST credentials if not customized in env
+  if (process.env.NODE_ENV === "production") {
+    return getEsewaProductCode().length > 0 && getEsewaSecretKey().length > 0;
+  }
   return true;
 }
 
@@ -210,6 +214,24 @@ export async function verifyEsewaTransaction(params: {
 
     if (res.ok && body) {
       if (body.status === "COMPLETE") {
+        const expectedAmount = Math.round(Number(amountStr));
+        const returnedAmount =
+          body.total_amount !== undefined
+            ? Math.round(Number(String(body.total_amount).replace(/,/g, "")))
+            : expectedAmount;
+
+        if (
+          (body.transaction_uuid && body.transaction_uuid !== params.transactionUuid) ||
+          (body.product_code && body.product_code !== productCode) ||
+          Number.isNaN(returnedAmount) ||
+          returnedAmount !== expectedAmount
+        ) {
+          return {
+            success: false,
+            data: body,
+            error: "eSewa transaction details mismatch.",
+          };
+        }
         return { success: true, data: body };
       }
       return {

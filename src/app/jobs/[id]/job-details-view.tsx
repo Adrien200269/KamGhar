@@ -67,15 +67,18 @@ export default function JobDetailsView({
   const [isSaved, setIsSaved] = useState(false);
 
   useEffect(() => {
-    try {
-      const raw = localStorage.getItem("kg_saved_jobs");
-      if (raw) {
-        const set = new Set(JSON.parse(raw));
-        setIsSaved(set.has(job.id));
+    const timer = setTimeout(() => {
+      try {
+        const raw = localStorage.getItem("kg_saved_jobs");
+        if (raw) {
+          const set = new Set(JSON.parse(raw));
+          setIsSaved(set.has(job.id));
+        }
+      } catch {
+        // LocalStorage fallback
       }
-    } catch {
-      // LocalStorage fallback
-    }
+    }, 0);
+    return () => clearTimeout(timer);
   }, [job.id]);
 
   const toggleSave = () => {
@@ -112,10 +115,16 @@ export default function JobDetailsView({
   const bsDate = getApproximateBsDate(new Date(job.createdAt));
   const shareUrl = typeof window !== "undefined" ? window.location.href : `https://kamghar.com/jobs/${job.id}`;
 
-  const handleCopy = () => {
-    navigator.clipboard.writeText(shareUrl);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+  const handleCopy = async () => {
+    try {
+      if (navigator?.clipboard?.writeText) {
+        await navigator.clipboard.writeText(shareUrl);
+        setCopied(true);
+        setTimeout(() => setCopied(false), 2000);
+      }
+    } catch {
+      // Clipboard unavailable in insecure context
+    }
   };
 
   const handleWhatsApp = () => {
@@ -417,6 +426,13 @@ export default function JobDetailsView({
                   {tx(
                     "Recruiter accounts cannot apply for gigs. Only workers can apply.",
                     "रोजगारदाता खाताले कामको लागि आवेदन दिन मिल्दैन।"
+                  )}
+                </div>
+              ) : job.status !== "OPEN" ? (
+                <div className="w-full p-3.5 rounded-2xl bg-slate-100 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 text-xs font-semibold text-center">
+                  {tx(
+                    `This gig is currently ${job.status.toLowerCase()} and no longer accepting applications.`,
+                    "यो काम हाल आवेदनको लागि खुला छैन।"
                   )}
                 </div>
               ) : (

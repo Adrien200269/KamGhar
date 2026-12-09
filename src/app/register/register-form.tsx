@@ -67,8 +67,13 @@ export default function RegisterForm() {
 
       if (!response.success) {
         setErrorMessage(response.error ?? "Registration failed. Please check your information.");
+      } else if (response.requiresEmailVerification) {
+        setSuccessMessage(
+          response.message ??
+            "Account created! Please check your email inbox (and spam folder) to verify your account before logging in."
+        );
       } else {
-        setSuccessMessage("Account created! Let's set up your profile...");
+        setSuccessMessage(response.message ?? "Account created! Let's set up your profile...");
         setTimeout(() => {
           router.push("/onboarding");
           router.refresh();

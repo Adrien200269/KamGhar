@@ -54,8 +54,9 @@ export function getKhaltiBaseUrl(): string {
   if (configured) {
     return configured.replace(/\/+$/, "");
   }
-  // Default to dev / sandbox for testing
-  return "https://dev.khalti.com/api/v2";
+  return process.env.NODE_ENV === "production"
+    ? "https://khalti.com/api/v2"
+    : "https://dev.khalti.com/api/v2";
 }
 
 /**
@@ -70,13 +71,16 @@ export async function initiateKhaltiPayment(
   }
 
   const primaryUrl = getKhaltiBaseUrl();
-  // List endpoints to try (primary first, then fallback between dev & live)
-  const candidateUrls = [
-    primaryUrl,
-    primaryUrl.includes("dev.khalti.com")
-      ? "https://khalti.com/api/v2"
-      : "https://dev.khalti.com/api/v2",
-  ];
+  // In production, fail closed against the configured gateway URL; allow dev/live fallback only in non-production
+  const candidateUrls =
+    process.env.NODE_ENV === "production"
+      ? [primaryUrl]
+      : [
+          primaryUrl,
+          primaryUrl.includes("dev.khalti.com")
+            ? "https://khalti.com/api/v2"
+            : "https://dev.khalti.com/api/v2",
+        ];
 
   let lastError = "Failed to communicate with Khalti.";
 
@@ -148,12 +152,15 @@ export async function verifyKhaltiPayment(
   }
 
   const primaryUrl = getKhaltiBaseUrl();
-  const candidateUrls = [
-    primaryUrl,
-    primaryUrl.includes("dev.khalti.com")
-      ? "https://khalti.com/api/v2"
-      : "https://dev.khalti.com/api/v2",
-  ];
+  const candidateUrls =
+    process.env.NODE_ENV === "production"
+      ? [primaryUrl]
+      : [
+          primaryUrl,
+          primaryUrl.includes("dev.khalti.com")
+            ? "https://khalti.com/api/v2"
+            : "https://dev.khalti.com/api/v2",
+        ];
 
   let lastError = "Payment verification with Khalti failed.";
 

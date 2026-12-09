@@ -280,17 +280,20 @@ export default function HomeNotebook() {
 
   // Load user pinned notes from localStorage on mount
   useEffect(() => {
-    try {
-      const saved = localStorage.getItem("kamghar_notebook_notes");
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          setNotes([...parsed, ...INITIAL_NOTES.slice(parsed.length)]);
+    const timer = setTimeout(() => {
+      try {
+        const saved = localStorage.getItem("kamghar_notebook_notes");
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            setNotes([...parsed, ...INITIAL_NOTES.slice(parsed.length)]);
+          }
         }
+      } catch {
+        // fallback
       }
-    } catch {
-      // fallback
-    }
+    }, 0);
+    return () => clearTimeout(timer);
   }, []);
 
   // Audio player for Rihanna - Work

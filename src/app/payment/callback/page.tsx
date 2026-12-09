@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useTransition, Suspense } from "react";
+import { useEffect, useRef, useState, useTransition, Suspense } from "react";
 import { useSearchParams } from "next/navigation";
 import Image from "next/image";
 import Link from "next/link";
@@ -17,7 +17,7 @@ import {
   X,
   ExternalLink,
 } from "lucide-react";
-import { verifyAndCompletePayment } from "@/app/actions/payment";
+import { verifyAndCompletePayment, markPaymentFailed } from "@/app/actions/payment";
 import { useLanguage } from "@/components/language-provider";
 
 interface CallbackSummary {
@@ -67,6 +67,8 @@ function CallbackContent() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [summary, setSummary] = useState<CallbackSummary | null>(null);
   const [copied, setCopied] = useState(false);
+  const [formattedDate, setFormattedDate] = useState<string>("");
+  const verifiedKeyRef = useRef<string | null>(null);
 
   const handleCopyRef = (refText?: string) => {
     if (!refText) return;
@@ -82,6 +84,14 @@ function CallbackContent() {
   };
 
   useEffect(() => {
+    const dateStr = new Date().toLocaleDateString(lang === "ne" ? "ne-NP" : "en-US", {
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+
     const getParam = (name: string): string | null => {
       const fromSearch = searchParams.get(name);
       if (fromSearch) return fromSearch;
@@ -101,225 +111,236 @@ function CallbackContent() {
       return null;
     };
 
-    // ── Preview Mode for visual review ───────────────
-    const preview = getParam("preview");
-    if (preview) {
-      if (preview === "verifying") {
-        setState("VERIFYING");
-        setSummary({
-          gateway: getParam("gateway")?.toLowerCase().includes("khalti") ? "Khalti" : "eSewa",
-          transactionId: "preview-tx-892401",
-          refCode: "000HHB0",
-          amount: 200,
-        });
-        return;
+    const requestKey = searchParams.toString() || "empty";
+    if (verifiedKeyRef.current === requestKey) return;
+    verifiedKeyRef.current = requestKey;
+
+    const timer = setTimeout(() => {
+      setFormattedDate(dateStr);
+
+      // ── Preview Mode for visual review ───────────────
+      const preview = getParam("preview");
+      if (preview) {
+        if (preview === "verifying") {
+          setState("VERIFYING");
+          setSummary({
+            gateway: getParam("gateway")?.toLowerCase().includes("khalti") ? "Khalti" : "eSewa",
+            transactionId: "preview-tx-892401",
+            refCode: "000HHB0",
+            amount: 200,
+          });
+          return;
+        }
+        if (preview === "esewa" || preview === "success") {
+          setState("SUCCESS");
+          setSummary({
+            gateway: "eSewa",
+            transactionId: "f83b1299-4d2a-4c28-98f1-892401b2a9f1",
+            refCode: "000HHB0",
+            amount: 200,
+            itemTitle: "Electrician Needed for Fridge",
+            days: 7,
+          });
+          return;
+        }
+        if (preview === "khalti") {
+          setState("SUCCESS");
+          setSummary({
+            gateway: "Khalti",
+            transactionId: "c299ec08-9eff-4921-9872-9ed6ce434893",
+            refCode: "TJPcNJQJhQcSkLpJjWRJPs",
+            amount: 200,
+            itemTitle: "Featured Worker Spotlight",
+            days: 14,
+          });
+          return;
+        }
+        if (preview === "failed") {
+          setState("FAILED");
+          setErrorMessage("Payment was canceled on official wallet portal.");
+          return;
+        }
       }
-      if (preview === "esewa" || preview === "success") {
-        setState("SUCCESS");
+
+      // ── 1. eSewa Parameters Detection ─────────────────
+      let esewaData = getParam("data");
+      let esewaGateway = getParam("gateway");
+      const esewaStatus = getParam("status");
+
+      if (esewaGateway && esewaGateway.includes("?data=")) {
+        const parts = esewaGateway.split("?data=");
+        esewaGateway = parts[0];
+        if (!esewaData && parts[1]) {
+          esewaData = parts[1];
+        }
+      } else if (esewaGateway && esewaGateway.includes("&data=")) {
+        const parts = esewaGateway.split("&data=");
+        esewaGateway = parts[0];
+        if (!esewaData && parts[1]) {
+          esewaData = parts[1];
+        }
+      }
+
+      const isEsewa = Boolean(
+        esewaData ||
+        (esewaGateway && esewaGateway.toLowerCase().startsWith("esewa"))
+      );
+
+      // ── 2. Khalti Parameters Detection ────────────────
+      const pidx = getParam("pidx");
+      const khaltiStatus = getParam("status");
+      const khaltiOrderId = getParam("purchase_order_id");
+      const khaltiTxnId = getParam("transaction_id") || getParam("txnId");
+      const khaltiAmountPaisa = getParam("amount");
+
+      const isKhalti = Boolean(pidx || (khaltiOrderId && !isEsewa));
+
+      // ── Process eSewa Flow ────────────────────────────
+      if (isEsewa) {
+        const normalizedEsewaStatus = esewaStatus?.toLowerCase();
+        if (normalizedEsewaStatus === "failed" || normalizedEsewaStatus === "canceled") {
+          const failedOrderId = getParam("purchase_order_id");
+          if (failedOrderId) {
+            markPaymentFailed(failedOrderId).catch(() => {});
+          }
+          setState("FAILED");
+          setErrorMessage("Payment was canceled or failed on eSewa.");
+          return;
+        }
+
+        if (!esewaData) {
+          setState("FAILED");
+          setErrorMessage("Missing eSewa callback payload.");
+          return;
+        }
+
+        const parsed = safeDecodeEsewaPayload(esewaData);
+        if (!parsed) {
+          setState("FAILED");
+          setErrorMessage("Invalid eSewa response payload format.");
+          return;
+        }
+
+        if (parsed.status !== "COMPLETE") {
+          setState("FAILED");
+          setErrorMessage(`eSewa returned payment status: ${parsed.status || "Unknown"}`);
+          return;
+        }
+
+        const transactionUuid = parsed.transaction_uuid;
+        const refId = parsed.transaction_code;
+        const totalAmountNum = parsed.total_amount
+          ? Math.round(Number(parsed.total_amount.toString().replace(/,/g, "")))
+          : undefined;
+
         setSummary({
           gateway: "eSewa",
-          transactionId: "f83b1299-4d2a-4c28-98f1-892401b2a9f1",
-          refCode: "000HHB0",
-          amount: 200,
-          itemTitle: "Electrician Needed for Fridge",
-          days: 7,
+          transactionId: transactionUuid,
+          refCode: refId,
+          amount: totalAmountNum,
+        });
+
+        startTransition(async () => {
+          try {
+            const res = await verifyAndCompletePayment({
+              transactionId: transactionUuid,
+              gatewayRef: refId,
+              isSimulator: false,
+            });
+
+            if (res.success) {
+              if (res.details) {
+                setSummary({
+                  gateway: "eSewa",
+                  transactionId: transactionUuid,
+                  refCode: res.details?.gatewayRef || refId,
+                  amount: res.details?.amount || totalAmountNum,
+                  itemTitle: res.details?.itemTitle,
+                  days: res.details?.days,
+                });
+              }
+              setState("SUCCESS");
+            } else {
+              setState("FAILED");
+              setErrorMessage(res.error || "eSewa payment verification could not be confirmed.");
+            }
+          } catch (err) {
+            setState("FAILED");
+            setErrorMessage(err instanceof Error ? err.message : "Unexpected eSewa verification error");
+          }
         });
         return;
       }
-      if (preview === "khalti") {
-        setState("SUCCESS");
+
+      // ── Process Khalti Flow ───────────────────────────
+      if (isKhalti) {
+        if (khaltiStatus === "User canceled" || khaltiStatus === "Canceled") {
+          if (khaltiOrderId) {
+            markPaymentFailed(khaltiOrderId).catch(() => {});
+          }
+          setState("FAILED");
+          setErrorMessage("Payment was canceled on Khalti.");
+          return;
+        }
+
+        if (!khaltiOrderId || !pidx) {
+          setState("FAILED");
+          setErrorMessage("Missing Khalti transaction reference or payment token.");
+          return;
+        }
+
+        const amountRs = khaltiAmountPaisa ? Math.round(Number(khaltiAmountPaisa) / 100) : undefined;
         setSummary({
           gateway: "Khalti",
-          transactionId: "c299ec08-9eff-4921-9872-9ed6ce434893",
-          refCode: "TJPcNJQJhQcSkLpJjWRJPs",
-          amount: 200,
-          itemTitle: "Featured Worker Spotlight",
-          days: 14,
+          transactionId: khaltiOrderId,
+          refCode: khaltiTxnId || pidx,
+          amount: amountRs,
+        });
+
+        startTransition(async () => {
+          try {
+            const res = await verifyAndCompletePayment({
+              transactionId: khaltiOrderId,
+              gatewayRef: pidx,
+              isSimulator: false,
+            });
+
+            if (res.success) {
+              if (res.details) {
+                setSummary({
+                  gateway: "Khalti",
+                  transactionId: khaltiOrderId,
+                  refCode: res.details?.gatewayRef || khaltiTxnId || pidx,
+                  amount: res.details?.amount || amountRs,
+                  itemTitle: res.details?.itemTitle,
+                  days: res.details?.days,
+                });
+              }
+              setState("SUCCESS");
+            } else {
+              setState("FAILED");
+              setErrorMessage(res.error || "Khalti payment verification could not be confirmed.");
+            }
+          } catch (err) {
+            setState("FAILED");
+            setErrorMessage(err instanceof Error ? err.message : "Unexpected verification error");
+          }
         });
         return;
       }
-      if (preview === "failed") {
-        setState("FAILED");
-        setErrorMessage("Payment was canceled on official wallet portal.");
-        return;
-      }
-    }
 
-    // ── 1. eSewa Parameters Detection ─────────────────
-    let esewaData = getParam("data");
-    let esewaGateway = getParam("gateway");
-    const esewaStatus = getParam("status");
+      // ── Fallback: Neither Gateway Params Found ─────────
+      setState("FAILED");
+      setErrorMessage("No valid payment transaction reference or callback token was found.");
+    }, 0);
 
-    if (esewaGateway && esewaGateway.includes("?data=")) {
-      const parts = esewaGateway.split("?data=");
-      esewaGateway = parts[0];
-      if (!esewaData && parts[1]) {
-        esewaData = parts[1];
-      }
-    } else if (esewaGateway && esewaGateway.includes("&data=")) {
-      const parts = esewaGateway.split("&data=");
-      esewaGateway = parts[0];
-      if (!esewaData && parts[1]) {
-        esewaData = parts[1];
-      }
-    }
-
-    const isEsewa = Boolean(
-      esewaData ||
-      (esewaGateway && esewaGateway.toLowerCase().startsWith("esewa"))
-    );
-
-    // ── 2. Khalti Parameters Detection ────────────────
-    const pidx = getParam("pidx");
-    const khaltiStatus = getParam("status");
-    const khaltiOrderId = getParam("purchase_order_id");
-    const khaltiTxnId = getParam("transaction_id") || getParam("txnId");
-    const khaltiAmountPaisa = getParam("amount");
-
-    const isKhalti = Boolean(pidx || (khaltiOrderId && !isEsewa));
-
-    // ── Process eSewa Flow ────────────────────────────
-    if (isEsewa) {
-      if (esewaStatus === "failed" || esewaStatus === "canceled") {
-        setState("FAILED");
-        setErrorMessage("Payment was canceled or failed on eSewa.");
-        return;
-      }
-
-      if (!esewaData) {
-        setState("FAILED");
-        setErrorMessage("Missing eSewa callback payload.");
-        return;
-      }
-
-      const parsed = safeDecodeEsewaPayload(esewaData);
-      if (!parsed) {
-        setState("FAILED");
-        setErrorMessage("Invalid eSewa response payload format.");
-        return;
-      }
-
-      if (parsed.status !== "COMPLETE") {
-        setState("FAILED");
-        setErrorMessage(`eSewa returned payment status: ${parsed.status || "Unknown"}`);
-        return;
-      }
-
-      const transactionUuid = parsed.transaction_uuid;
-      const refId = parsed.transaction_code;
-      const totalAmountNum = parsed.total_amount
-        ? Math.round(Number(parsed.total_amount.toString().replace(/,/g, "")))
-        : undefined;
-
-      setSummary({
-        gateway: "eSewa",
-        transactionId: transactionUuid,
-        refCode: refId,
-        amount: totalAmountNum,
-      });
-
-      startTransition(async () => {
-        try {
-          const res = await verifyAndCompletePayment({
-            transactionId: transactionUuid,
-            gatewayRef: refId,
-            isSimulator: false,
-          });
-
-          if (res.success) {
-            if (res.details) {
-              setSummary((prev) => ({
-                gateway: "eSewa",
-                transactionId: transactionUuid,
-                refCode: res.details?.gatewayRef || refId,
-                amount: res.details?.amount || totalAmountNum,
-                itemTitle: res.details?.itemTitle,
-                days: res.details?.days,
-              }));
-            }
-            setState("SUCCESS");
-          } else {
-            setState("FAILED");
-            setErrorMessage(res.error || "eSewa payment verification could not be confirmed.");
-          }
-        } catch (err) {
-          setState("FAILED");
-          setErrorMessage(err instanceof Error ? err.message : "Unexpected eSewa verification error");
-        }
-      });
-      return;
-    }
-
-    // ── Process Khalti Flow ───────────────────────────
-    if (isKhalti) {
-      if (khaltiStatus === "User canceled" || khaltiStatus === "Canceled") {
-        setState("FAILED");
-        setErrorMessage("Payment was canceled on Khalti.");
-        return;
-      }
-
-      if (!khaltiOrderId || !pidx) {
-        setState("FAILED");
-        setErrorMessage("Missing Khalti transaction reference or payment token.");
-        return;
-      }
-
-      const amountRs = khaltiAmountPaisa ? Math.round(Number(khaltiAmountPaisa) / 100) : undefined;
-      setSummary({
-        gateway: "Khalti",
-        transactionId: khaltiOrderId,
-        refCode: khaltiTxnId || pidx,
-        amount: amountRs,
-      });
-
-      startTransition(async () => {
-        try {
-          const res = await verifyAndCompletePayment({
-            transactionId: khaltiOrderId,
-            gatewayRef: pidx,
-            isSimulator: false,
-          });
-
-          if (res.success) {
-            if (res.details) {
-              setSummary((prev) => ({
-                gateway: "Khalti",
-                transactionId: khaltiOrderId,
-                refCode: res.details?.gatewayRef || khaltiTxnId || pidx,
-                amount: res.details?.amount || amountRs,
-                itemTitle: res.details?.itemTitle,
-                days: res.details?.days,
-              }));
-            }
-            setState("SUCCESS");
-          } else {
-            setState("FAILED");
-            setErrorMessage(res.error || "Khalti payment verification could not be confirmed.");
-          }
-        } catch (err) {
-          setState("FAILED");
-          setErrorMessage(err instanceof Error ? err.message : "Unexpected verification error");
-        }
-      });
-      return;
-    }
-
-    // ── Fallback: Neither Gateway Params Found ─────────
-    setState("FAILED");
-    setErrorMessage("No valid payment transaction reference or callback token was found.");
-  }, [searchParams]);
+    return () => clearTimeout(timer);
+  }, [searchParams, lang]);
 
   const isEsewa = summary?.gateway === "eSewa";
   const receiptNo = summary?.transactionId
     ? summary.transactionId.replace(/-/g, "").slice(-8).toUpperCase()
     : "892401B2";
-  const formattedDate = new Date().toLocaleDateString(lang === "ne" ? "ne-NP" : "en-US", {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
 
   return (
     <div className="relative w-full max-w-md mx-auto print:max-w-none print:m-0">

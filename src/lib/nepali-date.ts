@@ -82,15 +82,39 @@ function getUtcDayNumber(year: number, monthIndex: number, day: number): number 
   return Math.floor(Date.UTC(year, monthIndex, day) / 86_400_000);
 }
 
+function getKathmanduAdParts(date: Date): { year: number; monthIndex: number; day: number } {
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: "Asia/Kathmandu",
+      year: "numeric",
+      month: "numeric",
+      day: "numeric",
+    }).formatToParts(date);
+    const y = Number(parts.find((p) => p.type === "year")?.value);
+    const m = Number(parts.find((p) => p.type === "month")?.value);
+    const d = Number(parts.find((p) => p.type === "day")?.value);
+    if (Number.isFinite(y) && Number.isFinite(m) && Number.isFinite(d)) {
+      return { year: y, monthIndex: m - 1, day: d };
+    }
+  } catch {
+    // Fallback to local Date getters if Intl timeZone is unavailable
+  }
+  return {
+    year: date.getFullYear(),
+    monthIndex: date.getMonth(),
+    day: date.getDate(),
+  };
+}
+
+const APPROX_BS_MONTH_DAYS = [31, 31, 32, 31, 31, 30, 30, 29, 30, 29, 30, 30];
+
 /**
- * Converts a Gregorian (AD) Date to Bikram Sambat (BS).
- * Uses verified Nepal Panchanga month lengths for 2082–2083 BS and falls back
- * to the standard approximation outside that range.
+ * Converts a Gregorian (AD) Date to Bikram Sambat (BS) in Asia/Kathmandu time.
+ * Uses verified Nepal Panchanga month lengths for 2082–2083 BS and extrapolates
+ * monotonically outside that range so dates never skip or jump backwards.
  */
 export function getApproximateBsDate(date: Date = new Date()): BsDateInfo {
-  const adYear = date.getFullYear();
-  const adMonth = date.getMonth(); // 0-indexed
-  const adDay = date.getDate();
+  const { year: adYear, monthIndex: adMonth, day: adDay } = getKathmanduAdParts(date);
 
   const targetDayNum = getUtcDayNumber(adYear, adMonth, adDay);
 
@@ -124,20 +148,35 @@ export function getApproximateBsDate(date: Date = new Date()): BsDateInfo {
     }
   }
 
-  // Approximate BS fallback outside verified table
-  let bsYear = adYear + 56;
-  let bsMonthIndex = adMonth + 8;
-  let bsDay = adDay + 15;
+  // Monotonic fallback outside verified 2082-2083 BS table, anchored to 2083 BS end / 2082 BS start
+  const firstEntry = VERIFIED_BS_CALENDAR[0];
+  const lastEntry = VERIFIED_BS_CALENDAR[VERIFIED_BS_CALENDAR.length - 1];
+  const firstStart = getUtcDayNumber(...firstEntry.startAd);
+  const lastTotal = lastEntry.monthDays.reduce((sum, d) => sum + d, 0);
+  const lastEndPlusOne = getUtcDayNumber(...lastEntry.startAd) + lastTotal;
+  const approxYearDays = APPROX_BS_MONTH_DAYS.reduce((sum, d) => sum + d, 0);
 
-  if (bsDay > 30) {
-    bsDay -= 30;
+  let bsYear: number;
+  let dayOffsetInYear: number;
+
+  if (targetDayNum >= lastEndPlusOne) {
+    const daysAfter = targetDayNum - lastEndPlusOne;
+    bsYear = lastEntry.year + 1 + Math.floor(daysAfter / approxYearDays);
+    dayOffsetInYear = daysAfter % approxYearDays;
+  } else {
+    const daysBefore = firstStart - targetDayNum; // >= 1
+    const yearsBack = Math.ceil(daysBefore / approxYearDays);
+    bsYear = firstEntry.year - yearsBack;
+    dayOffsetInYear = (approxYearDays - (daysBefore % approxYearDays)) % approxYearDays;
+  }
+
+  let bsMonthIndex = 0;
+  let remaining = dayOffsetInYear;
+  while (bsMonthIndex < APPROX_BS_MONTH_DAYS.length - 1 && remaining >= APPROX_BS_MONTH_DAYS[bsMonthIndex]) {
+    remaining -= APPROX_BS_MONTH_DAYS[bsMonthIndex];
     bsMonthIndex += 1;
   }
-
-  if (bsMonthIndex >= 12) {
-    bsMonthIndex -= 12;
-    bsYear += 1;
-  }
+  const bsDay = remaining + 1;
 
   const monthEn = BS_MONTHS_EN[bsMonthIndex] || "Baisakh";
   const monthNe = BS_MONTHS_NE[bsMonthIndex] || "वैशाख";

@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { prisma } from "@/lib/prisma";
+import { NEPAL_DISTRICTS } from "@/lib/constants";
 import LiquidGlassNewJobPopup from "./liquid-glass-new-job-popup";
 
 export const metadata = {
@@ -28,7 +29,11 @@ export default async function NewJobPage() {
     redirect("/dashboard?error=worker_post_restricted");
   }
 
-  const defaultDistrict = dbUser?.recruiterProfile?.address || "Kathmandu";
+  const rawAddress = dbUser?.recruiterProfile?.address || "";
+  const matchedDistrict = NEPAL_DISTRICTS.find((d) =>
+    rawAddress.toLowerCase().includes(d.toLowerCase())
+  );
+  const defaultDistrict = matchedDistrict || "Kathmandu";
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-orange-50 via-slate-50 to-amber-50 dark:from-slate-950 dark:via-slate-900 dark:to-slate-950 transition-colors duration-200">

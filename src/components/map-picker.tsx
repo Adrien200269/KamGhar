@@ -29,15 +29,22 @@ export default function MapPicker({ lat, lng, onChange }: MapPickerProps) {
     }
   };
 
+  const onChangeRef = useRef(onChange);
+  useEffect(() => {
+    onChangeRef.current = onChange;
+  }, [onChange]);
+
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
+    let cancelled = false;
 
     // Dynamic import keeps MapLibre out of the server bundle
     import("maplibre-gl").then((ml) => {
+      if (cancelled || !containerRef.current || mapRef.current) return;
       const maplibregl = ml;
 
       const map = new maplibregl.Map({
-        container: containerRef.current!,
+        container: containerRef.current,
         style: {
           version: 8,
           sources: {
@@ -83,11 +90,19 @@ export default function MapPicker({ lat, lng, onChange }: MapPickerProps) {
       const updateLocation = async (lngLat: { lat: number; lng: number }) => {
         marker.setLngLat([lngLat.lng, lngLat.lat]);
         const addr = await reverseGeocode(lngLat.lat, lngLat.lng);
-        onChange(lngLat.lat, lngLat.lng, addr);
+        if (cancelled) return;
+        onChangeRef.current(lngLat.lat, lngLat.lng, addr);
         if (addr) {
+          const safeAddr = addr
+            .split(",")
+            .slice(0, 3)
+            .join(", ")
+            .replaceAll("&", "&amp;")
+            .replaceAll("<", "&lt;")
+            .replaceAll(">", "&gt;");
           popup
             .setHTML(
-              `<span style='font-size:11px;font-weight:600;max-width:220px;display:block'>${addr.split(",").slice(0, 3).join(", ")}</span>`
+              `<span style='font-size:11px;font-weight:600;max-width:220px;display:block'>${safeAddr}</span>`
             )
             .addTo(map);
         }
@@ -107,6 +122,7 @@ export default function MapPicker({ lat, lng, onChange }: MapPickerProps) {
     });
 
     return () => {
+      cancelled = true;
       if (mapRef.current) {
         mapRef.current.remove();
         mapRef.current = null;

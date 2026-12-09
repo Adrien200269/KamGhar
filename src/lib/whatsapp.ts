@@ -7,23 +7,37 @@
 export function sanitizeNepaliPhone(rawPhone?: string | null): string {
   if (!rawPhone) return "";
   let cleaned = rawPhone.replace(/[^0-9]/g, "");
+  if (!cleaned) return "";
 
-  // If starts with 0, drop leading 0
-  if (cleaned.startsWith("0")) {
-    cleaned = cleaned.substring(1);
+  // Strip international exit prefix 00
+  if (cleaned.startsWith("00")) {
+    cleaned = cleaned.slice(2);
   }
 
-  // If 10 digits starting with 9 (standard Nepali mobile: 98xxxxxxxx, 97xxxxxxxx)
-  if (cleaned.length === 10 && cleaned.startsWith("9")) {
+  // Strip trunk 0 after country code (e.g. +977-098... or +977-01...)
+  if (cleaned.startsWith("9770")) {
+    cleaned = `977${cleaned.slice(4)}`;
+  }
+
+  // Strip single domestic trunk 0 (e.g. 098xxxxxxxx -> 98xxxxxxxx, 014412345 -> 14412345)
+  if (cleaned.startsWith("0")) {
+    cleaned = cleaned.slice(1);
+  }
+
+  // 10-digit Nepali mobile (96/97/98xxxxxxxx) or 8-digit Nepali landline (1xxxxxxx..9xxxxxxx)
+  if (
+    (cleaned.length === 10 && cleaned.startsWith("9")) ||
+    (cleaned.length === 8 && /^[1-9]/.test(cleaned))
+  ) {
     cleaned = `977${cleaned}`;
   }
 
-  // If starts with 977 and has 13 or 12 digits
-  if (cleaned.startsWith("977")) {
+  // Must be a valid 977 Nepali number (11-13 digits) or international >= 10 digits
+  if (cleaned.startsWith("977") && cleaned.length >= 11 && cleaned.length <= 13) {
     return cleaned;
   }
 
-  return cleaned;
+  return cleaned.length >= 10 && cleaned.length <= 15 ? cleaned : "";
 }
 
 export function getWorkerWhatsAppUrl(params: {

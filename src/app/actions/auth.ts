@@ -3,7 +3,6 @@
 import { createClient } from "@/lib/supabase/server";
 import { prisma } from "@/lib/prisma";
 import { RegisterSchema, LoginSchema } from "@/lib/validations";
-import { redirect } from "next/navigation";
 import { getSiteUrl } from "@/lib/site-url";
 
 
@@ -25,6 +24,33 @@ export async function registerUser(rawInput: unknown): Promise<AuthActionResult>
   }
 
   const { email, password, role, name, phone } = result.data;
+  const trimmedPhone = phone?.trim() || null;
+
+  const existingEmail = await prisma.user.findUnique({
+    where: { email },
+    select: { id: true },
+  });
+  if (existingEmail) {
+    return {
+      success: false,
+      error: "An account with this email address already exists.",
+    };
+  }
+
+  // Check duplicate phone in DB before creating Supabase Auth user
+  if (trimmedPhone) {
+    const existingPhone = await prisma.user.findUnique({
+      where: { phone: trimmedPhone },
+      select: { id: true },
+    });
+    if (existingPhone) {
+      return {
+        success: false,
+        error: "This phone number is already registered to another account.",
+      };
+    }
+  }
+
   const supabase = await createClient();
 
   const siteUrl = await getSiteUrl();
@@ -38,7 +64,7 @@ export async function registerUser(rawInput: unknown): Promise<AuthActionResult>
       data: {
         name,
         role,
-        phone: phone || null,
+        phone: trimmedPhone,
       },
     },
   });
@@ -63,7 +89,7 @@ export async function registerUser(rawInput: unknown): Promise<AuthActionResult>
         data: {
           id: authUserId,
           email,
-          phone: phone || null,
+          phone: trimmedPhone,
           role,
           ...(role === "WORKER"
             ? {
@@ -86,7 +112,11 @@ export async function registerUser(rawInput: unknown): Promise<AuthActionResult>
     }
   } catch (err: unknown) {
     const errorMsg = err instanceof Error ? err.message : "Database error";
-    console.error("Prisma user sync warning:", errorMsg);
+    console.error("Prisma user sync error:", errorMsg);
+    return {
+      success: false,
+      error: "Account setup failed while saving profile data. Please check your phone/email and try again.",
+    };
   }
 
   const requiresEmailVerification = !authData.session;

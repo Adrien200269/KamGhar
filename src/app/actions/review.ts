@@ -67,72 +67,90 @@ export async function submitReview(input: {
       return { success: false, error: "This worker has not applied to or worked on this job." };
     }
 
-    // 2. Mark application status as COMPLETED if it was ACCEPTED
-    await prisma.application.updateMany({
-      where: {
-        jobId,
-        workerId: targetUserId,
-        status: "ACCEPTED",
-      },
-      data: { status: "COMPLETED" },
-    });
-
-    // Mark job as COMPLETED if still OPEN or MATCHED
-    if (job.status !== "COMPLETED") {
-      await prisma.job.update({
-        where: { id: jobId },
-        data: { status: "COMPLETED" },
-      });
+    const workedApp = job.applications.find(
+      (a) => a.status === "ACCEPTED" || a.status === "COMPLETED"
+    );
+    if (!workedApp) {
+      return {
+        success: false,
+        error: "You can only review a worker after accepting their application for this job.",
+      };
     }
 
-    // 3. Upsert the Review
-    const existingReview = await prisma.review.findFirst({
-      where: {
-        jobId,
-        authorId: user.id,
-        targetUserId,
-      },
-    });
+    if (job.status === "CLOSED" && workedApp.status !== "COMPLETED") {
+      return {
+        success: false,
+        error: "Cannot mark a closed job as completed without accepted work.",
+      };
+    }
 
-    let reviewRecord;
-    if (existingReview) {
-      reviewRecord = await prisma.review.update({
-        where: { id: existingReview.id },
-        data: {
-          rating,
-          comment: comment?.trim() || null,
+    const reviewRecord = await prisma.$transaction(async (db) => {
+      // 2. Mark application status as COMPLETED if it was ACCEPTED
+      await db.application.updateMany({
+        where: {
+          jobId,
+          workerId: targetUserId,
+          status: "ACCEPTED",
         },
+        data: { status: "COMPLETED" },
       });
-    } else {
-      reviewRecord = await prisma.review.create({
-        data: {
+
+      // Mark job as COMPLETED if still OPEN or MATCHED
+      if (job.status === "OPEN" || job.status === "MATCHED") {
+        await db.job.update({
+          where: { id: jobId },
+          data: { status: "COMPLETED" },
+        });
+      }
+
+      // 3. Upsert the Review inside transaction
+      const existingReview = await db.review.findFirst({
+        where: {
           jobId,
           authorId: user.id,
           targetUserId,
-          rating,
-          comment: comment?.trim() || null,
         },
       });
-    }
 
-    // 4. Recalculate average rating & review count for the worker
-    const allReviews = await prisma.review.findMany({
-      where: { targetUserId },
-      select: { rating: true },
-    });
+      const savedReview = existingReview
+        ? await db.review.update({
+            where: { id: existingReview.id },
+            data: {
+              rating,
+              comment: comment?.trim() || null,
+            },
+          })
+        : await db.review.create({
+            data: {
+              jobId,
+              authorId: user.id,
+              targetUserId,
+              rating,
+              comment: comment?.trim() || null,
+            },
+          });
 
-    const reviewCount = allReviews.length;
-    const avgRating =
-      reviewCount > 0
-        ? Number((allReviews.reduce((sum, r) => sum + r.rating, 0) / reviewCount).toFixed(1))
-        : 0;
+      // 4. Recalculate average rating & review count atomically
+      const allReviews = await db.review.findMany({
+        where: { targetUserId },
+        select: { rating: true },
+      });
 
-    await prisma.workerProfile.updateMany({
-      where: { userId: targetUserId },
-      data: {
-        rating: avgRating,
-        reviewCount,
-      },
+      const reviewCount = allReviews.length;
+      const avgRating =
+        reviewCount > 0
+          ? Number((allReviews.reduce((sum, r) => sum + r.rating, 0) / reviewCount).toFixed(1))
+          : 0;
+
+      await db.workerProfile.updateMany({
+        where: { userId: targetUserId },
+        data: {
+          rating: avgRating,
+          reviewCount,
+        },
+      });
+
+      return savedReview;
     });
 
     revalidatePath("/dashboard");

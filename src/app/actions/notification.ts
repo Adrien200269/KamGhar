@@ -143,11 +143,16 @@ export async function getUserNotifications(): Promise<{
           .catch(() => []),
       ]);
 
-    // Build quick lookup of read notifications & read markers
+    // Build quick lookup of read notifications & per-user read markers
+    const readMarkerPrefix = `marker:${user.id}:`;
     const readMarkerIds = new Set<string>();
     for (const st of stored) {
       if (st.isRead) {
-        readMarkerIds.add(st.id);
+        if (st.id.startsWith(readMarkerPrefix)) {
+          readMarkerIds.add(st.id.slice(readMarkerPrefix.length));
+        } else {
+          readMarkerIds.add(st.id);
+        }
       }
     }
 
@@ -259,7 +264,11 @@ export async function getUserNotifications(): Promise<{
     // Process 5. Stored Notification records from DB (excluding markers & duplicate generic alerts)
     for (const st of stored) {
       // 1. Skip virtual read tracking markers
-      if (st.id.startsWith("app-") || st.id.startsWith("urgent-")) {
+      if (
+        st.id.startsWith("marker:") ||
+        st.id.startsWith("app-") ||
+        st.id.startsWith("urgent-")
+      ) {
         continue;
       }
 
@@ -278,8 +287,8 @@ export async function getUserNotifications(): Promise<{
         continue;
       }
 
-      // 5. Skip generic duplicate urgent alerts if worker has urgentJobs query covering it
-      if (st.type === "URGENT_BROADCAST" && st.title.includes("Urgent Gig Alert")) {
+      // 5. Preserve 5km targeted Urgent Gig Alert broadcasts (only suppress if already shown via urgentJobs? No: 5km alerts are distinct and actionable)
+      if (st.type === "URGENT_BROADCAST" && !st.title.includes("Urgent Gig Alert")) {
         continue;
       }
 
@@ -321,7 +330,7 @@ export async function getUserNotifications(): Promise<{
 }
 
 /* ── Mark a specific notification as read ────────────────────── */
-export async function markNotificationAsRead(id: string, type: string) {
+export async function markNotificationAsRead(id: string, _type?: string) {
   try {
     const supabase = await createClient();
     const {
@@ -359,17 +368,18 @@ export async function markNotificationAsRead(id: string, type: string) {
           .catch(() => {});
       }
     } else if (id.startsWith("app-") || id.startsWith("urgent-")) {
-      // Persist read status marker in database for dynamic notifications
+      // Persist user-scoped read status marker in database for dynamic notifications
       const notifType: NotificationType = id.startsWith("urgent-")
         ? "URGENT_BROADCAST"
         : id.startsWith("app-status-")
         ? "APPLICATION_STATUS"
         : "JOB_APPLICATION";
 
+      const markerId = `marker:${user.id}:${id}`;
       await prisma.notification.upsert({
-        where: { id },
+        where: { id: markerId },
         create: {
-          id,
+          id: markerId,
           userId: user.id,
           type: notifType,
           title: "Notification Read Marker",
@@ -380,30 +390,6 @@ export async function markNotificationAsRead(id: string, type: string) {
           isRead: true,
         },
       });
-
-      // If recruiter marked a job application as read, also mark any matching stored JOB_APPLICATION notification
-      if (id.startsWith("app-") && !id.startsWith("app-status-")) {
-        const appId = id.replace("app-", "");
-        const app = await prisma.application
-          .findUnique({
-            where: { id: appId },
-            select: { job: { select: { title: true } } },
-          })
-          .catch(() => null);
-
-        if (app?.job?.title) {
-          await prisma.notification
-            .updateMany({
-              where: {
-                userId: user.id,
-                type: "JOB_APPLICATION",
-                isRead: false,
-              },
-              data: { isRead: true },
-            })
-            .catch(() => {});
-        }
-      }
     } else {
       await prisma.notification.updateMany({
         where: { id, userId: user.id },
@@ -464,7 +450,7 @@ export async function markAllNotificationsAsRead(ids?: string[]) {
         take: 20,
       }).catch(() => []),
       prisma.application.findMany({
-        where: { workerId: user.id },
+        where: { workerId: user.id, status: { not: "APPLIED" } },
         select: { id: true },
         take: 20,
       }).catch(() => []),
@@ -483,7 +469,7 @@ export async function markAllNotificationsAsRead(ids?: string[]) {
     for (const a of myApps) virtualIds.add(`app-status-${a.id}`);
     for (const j of urgentGigs) virtualIds.add(`urgent-${j.id}`);
 
-    // Persist read markers for all virtual notification items
+    // Persist user-scoped read markers for all virtual notification items
     if (virtualIds.size > 0) {
       await Promise.all(
         Array.from(virtualIds).map((vId) => {
@@ -493,10 +479,11 @@ export async function markAllNotificationsAsRead(ids?: string[]) {
             ? "APPLICATION_STATUS"
             : "JOB_APPLICATION";
 
+          const markerId = `marker:${user.id}:${vId}`;
           return prisma.notification.upsert({
-            where: { id: vId },
+            where: { id: markerId },
             create: {
-              id: vId,
+              id: markerId,
               userId: user.id,
               type: notifType,
               title: "Read Marker",
@@ -516,36 +503,5 @@ export async function markAllNotificationsAsRead(ids?: string[]) {
   } catch (err) {
     console.error("Error marking all notifications as read:", err);
     return { success: false, error: "Failed to mark all as read" };
-  }
-}
-
-/* ── Create a stored notification ────────────────────────────── */
-export async function createNotification(data: {
-  userId: string;
-  type: NotificationType;
-  title: string;
-  titleNe?: string;
-  message: string;
-  messageNe?: string;
-  link?: string;
-}) {
-  try {
-    const notif = await prisma.notification.create({
-      data: {
-        userId: data.userId,
-        type: data.type,
-        title: data.title,
-        titleNe: data.titleNe || data.title,
-        message: data.message,
-        messageNe: data.messageNe || data.message,
-        link: data.link || null,
-        isRead: false,
-      },
-    });
-
-    return { success: true, notification: notif };
-  } catch (err) {
-    console.error("Error creating notification:", err);
-    return { success: false, error: "Failed to create notification" };
   }
 }

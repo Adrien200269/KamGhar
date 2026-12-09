@@ -118,14 +118,17 @@ export function LanguageProvider({ children }: { children: React.ReactNode }) {
   const [lang, setLangState] = useState<Language>("en");
 
   useEffect(() => {
-    try {
-      const stored = localStorage.getItem("kamghar_lang") as Language;
-      if (stored === "en" || stored === "ne") {
-        setLangState(stored);
+    const timer = setTimeout(() => {
+      try {
+        const stored = localStorage.getItem("kamghar_lang") as Language;
+        if (stored === "en" || stored === "ne") {
+          setLangState(stored);
+        }
+      } catch {
+        // LocalStorage access failsafe
       }
-    } catch {
-      // LocalStorage access failsafe
-    }
+    }, 0);
+    return () => clearTimeout(timer);
   }, []);
 
   const setLang = (newLang: Language) => {

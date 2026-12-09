@@ -48,11 +48,22 @@ export async function initiateBoostPayment(input: {
   try {
     const job = await prisma.job.findUnique({
       where: { id: input.jobId },
-      select: { id: true, recruiterId: true, title: true },
+      select: { id: true, recruiterId: true, title: true, status: true },
     });
 
     if (!job || job.recruiterId !== user.id) {
       return { success: false, error: "Job listing not found or unauthorized." };
+    }
+
+    if (job.status === "COMPLETED" || job.status === "CLOSED") {
+      return { success: false, error: "Completed or closed jobs cannot be boosted." };
+    }
+
+    if (input.gateway === "KHALTI" && !isKhaltiConfigured()) {
+      return { success: false, error: "Khalti payment gateway is not configured." };
+    }
+    if (input.gateway === "ESEWA" && !isEsewaConfigured()) {
+      return { success: false, error: "eSewa payment gateway is not configured." };
     }
 
     const transaction = await prisma.transaction.create({
@@ -73,7 +84,7 @@ export async function initiateBoostPayment(input: {
     let paymentUrl: string | undefined;
     let esewaConfig: PaymentResult["esewaConfig"] | undefined;
 
-    if (input.gateway === "KHALTI" && isKhaltiConfigured()) {
+    if (input.gateway === "KHALTI") {
       try {
         const siteUrl = await getSiteUrl();
         const khaltiRes = await initiateKhaltiPayment({
@@ -100,15 +111,22 @@ export async function initiateBoostPayment(input: {
               },
             },
           });
-        } else if (khaltiRes.error) {
-          console.warn("Khalti boost payment initiation notice:", khaltiRes.error);
-          return { success: false, error: khaltiRes.error };
+        } else {
+          await prisma.transaction.update({
+            where: { id: transaction.id },
+            data: { status: PaymentStatus.FAILED },
+          }).catch(() => {});
+          return { success: false, error: khaltiRes.error || "Failed to initiate Khalti checkout." };
         }
       } catch (khaltiErr) {
+        await prisma.transaction.update({
+          where: { id: transaction.id },
+          data: { status: PaymentStatus.FAILED },
+        }).catch(() => {});
         console.error("Khalti initiation exception:", khaltiErr);
         return { success: false, error: "Failed to connect to Khalti gateway." };
       }
-    } else if (input.gateway === "ESEWA" && isEsewaConfigured()) {
+    } else if (input.gateway === "ESEWA") {
       try {
         const siteUrl = await getSiteUrl();
         const payload = createEsewaPaymentPayload({
@@ -123,6 +141,10 @@ export async function initiateBoostPayment(input: {
           fields: payload as unknown as Record<string, string>,
         };
       } catch (esewaErr) {
+        await prisma.transaction.update({
+          where: { id: transaction.id },
+          data: { status: PaymentStatus.FAILED },
+        }).catch(() => {});
         console.error("eSewa boost payment initiation exception:", esewaErr);
         return { success: false, error: "Failed to prepare eSewa checkout." };
       }
@@ -176,6 +198,13 @@ export async function initiateFeaturePayment(input: {
       return { success: false, error: "Worker profile not found." };
     }
 
+    if (input.gateway === "KHALTI" && !isKhaltiConfigured()) {
+      return { success: false, error: "Khalti payment gateway is not configured." };
+    }
+    if (input.gateway === "ESEWA" && !isEsewaConfigured()) {
+      return { success: false, error: "eSewa payment gateway is not configured." };
+    }
+
     const transaction = await prisma.transaction.create({
       data: {
         userId: user.id,
@@ -193,7 +222,7 @@ export async function initiateFeaturePayment(input: {
     let paymentUrl: string | undefined;
     let esewaConfig: PaymentResult["esewaConfig"] | undefined;
 
-    if (input.gateway === "KHALTI" && isKhaltiConfigured()) {
+    if (input.gateway === "KHALTI") {
       try {
         const siteUrl = await getSiteUrl();
         const khaltiRes = await initiateKhaltiPayment({
@@ -220,15 +249,22 @@ export async function initiateFeaturePayment(input: {
               },
             },
           });
-        } else if (khaltiRes.error) {
-          console.warn("Khalti feature payment initiation notice:", khaltiRes.error);
-          return { success: false, error: khaltiRes.error };
+        } else {
+          await prisma.transaction.update({
+            where: { id: transaction.id },
+            data: { status: PaymentStatus.FAILED },
+          }).catch(() => {});
+          return { success: false, error: khaltiRes.error || "Failed to initiate Khalti checkout." };
         }
       } catch (khaltiErr) {
+        await prisma.transaction.update({
+          where: { id: transaction.id },
+          data: { status: PaymentStatus.FAILED },
+        }).catch(() => {});
         console.error("Khalti initiation exception:", khaltiErr);
         return { success: false, error: "Failed to connect to Khalti gateway." };
       }
-    } else if (input.gateway === "ESEWA" && isEsewaConfigured()) {
+    } else if (input.gateway === "ESEWA") {
       try {
         const siteUrl = await getSiteUrl();
         const payload = createEsewaPaymentPayload({
@@ -243,6 +279,10 @@ export async function initiateFeaturePayment(input: {
           fields: payload as unknown as Record<string, string>,
         };
       } catch (esewaErr) {
+        await prisma.transaction.update({
+          where: { id: transaction.id },
+          data: { status: PaymentStatus.FAILED },
+        }).catch(() => {});
         console.error("eSewa feature payment initiation exception:", esewaErr);
         return { success: false, error: "Failed to prepare eSewa checkout." };
       }
@@ -269,7 +309,7 @@ export async function initiateFeaturePayment(input: {
   }
 }
 
-/* ── Complete & Verify Payment (eSewa / Khalti / Sandbox) ──── */
+/* ── Complete & Verify Payment (eSewa / Khalti) ───────────── */
 export async function verifyAndCompletePayment(input: {
   transactionId: string;
   gatewayRef?: string;
@@ -302,7 +342,7 @@ export async function verifyAndCompletePayment(input: {
       return { success: false, error: "Transaction not found." };
     }
 
-    const meta = (transaction.metadata as { packageDays?: number; jobTitle?: string }) || {};
+    const meta = (transaction.metadata as { packageDays?: number; jobTitle?: string; pidx?: string }) || {};
     const days = meta.packageDays || 7;
     const itemTitle =
       transaction.type === TransactionType.BOOST_JOB
@@ -317,32 +357,56 @@ export async function verifyAndCompletePayment(input: {
           itemTitle,
           days,
           amount: transaction.amount,
-          gatewayRef: transaction.gatewayRef || input.gatewayRef,
+          gatewayRef: transaction.gatewayRef || undefined,
         },
       };
     }
 
-    let verifiedRef = input.gatewayRef;
-
-    // Verify Khalti transaction status via lookup API if not simulated
-    if (transaction.gateway === PaymentGateway.KHALTI && !input.isSimulator && isKhaltiConfigured()) {
-      const metaObj = (transaction.metadata as { pidx?: string }) || {};
-      const pidxToVerify = input.gatewayRef || metaObj.pidx;
-
-      if (pidxToVerify) {
-        const verifyRes = await verifyKhaltiPayment(pidxToVerify);
-        if (!verifyRes.success || verifyRes.data?.status !== "Completed") {
-          return {
-            success: false,
-            error: verifyRes.error || `Khalti payment status: ${verifyRes.data?.status || "Incomplete"}`,
-          };
-        }
-        verifiedRef = verifyRes.data.transaction_id || pidxToVerify;
-      }
+    if (transaction.status === PaymentStatus.FAILED) {
+      return { success: false, error: "This payment transaction was marked as failed or canceled." };
     }
 
-    // Verify eSewa transaction status via status check API if not simulated
-    if (transaction.gateway === PaymentGateway.ESEWA && !input.isSimulator && isEsewaConfigured()) {
+    if (
+      transaction.type === TransactionType.BOOST_JOB &&
+      (!transaction.job || transaction.job.status === "COMPLETED" || transaction.job.status === "CLOSED")
+    ) {
+      return { success: false, error: "Job is no longer active and cannot be boosted." };
+    }
+
+    let verifiedRef: string | undefined;
+
+    if (transaction.gateway === PaymentGateway.KHALTI) {
+      if (!isKhaltiConfigured()) {
+        return { success: false, error: "Khalti gateway is not configured." };
+      }
+
+      const storedPidx = meta.pidx;
+      if (!storedPidx) {
+        return { success: false, error: "Missing stored Khalti payment token." };
+      }
+      if (input.gatewayRef && input.gatewayRef !== storedPidx) {
+        return { success: false, error: "Khalti payment token mismatch." };
+      }
+
+      const verifyRes = await verifyKhaltiPayment(storedPidx);
+      if (!verifyRes.success || verifyRes.data?.status !== "Completed") {
+        return {
+          success: false,
+          error: verifyRes.error || `Khalti payment status: ${verifyRes.data?.status || "Incomplete"}`,
+        };
+      }
+
+      const expectedPaisa = Math.round(transaction.amount * 100);
+      if (verifyRes.data.total_amount !== expectedPaisa) {
+        return { success: false, error: "Khalti payment amount mismatch." };
+      }
+
+      verifiedRef = verifyRes.data.transaction_id || storedPidx;
+    } else if (transaction.gateway === PaymentGateway.ESEWA) {
+      if (!isEsewaConfigured()) {
+        return { success: false, error: "eSewa gateway is not configured." };
+      }
+
       const verifyRes = await verifyEsewaTransaction({
         totalAmount: transaction.amount,
         transactionUuid: transaction.id,
@@ -354,51 +418,95 @@ export async function verifyAndCompletePayment(input: {
           error: verifyRes.error || `eSewa payment status: ${verifyRes.data?.status || "Incomplete"}`,
         };
       }
+
       verifiedRef = verifyRes.data.ref_id || input.gatewayRef || `ESEWA-${transaction.id}`;
+    } else {
+      return { success: false, error: "Unsupported payment gateway." };
+    }
+
+    // Prevent reusing the same gatewayRef across multiple completed transactions
+    const existingRedeemed = await prisma.transaction.findFirst({
+      where: {
+        id: { not: transaction.id },
+        status: PaymentStatus.COMPLETED,
+        gatewayRef: verifiedRef,
+      },
+      select: { id: true },
+    });
+    if (existingRedeemed) {
+      return { success: false, error: "Payment reference has already been redeemed." };
     }
 
     const additionalMs = days * 24 * 60 * 60 * 1000;
-    const ref = verifiedRef || input.gatewayRef || `SIM-${Date.now().toString(36).toUpperCase()}`;
+    const ref = verifiedRef;
 
     if (transaction.type === TransactionType.BOOST_JOB && transaction.jobId) {
-      const currentJob = await prisma.job.findUnique({
-        where: { id: transaction.jobId },
-        select: {
-          id: true,
-          boostedUntil: true,
-          title: true,
-          address: true,
-          budget: true,
-          latitude: true,
-          longitude: true,
-          urgency: true,
-        },
-      });
-      const currentExpiry = currentJob?.boostedUntil ? new Date(currentJob.boostedUntil).getTime() : 0;
-      const baseTime = currentExpiry > Date.now() ? currentExpiry : Date.now();
-      const expiresAt = new Date(baseTime + additionalMs);
+      const outcome = await prisma.$transaction(async (db) => {
+        const claimed = await db.transaction.updateMany({
+          where: {
+            id: transaction.id,
+            status: PaymentStatus.PENDING,
+          },
+          data: {
+            status: PaymentStatus.COMPLETED,
+            gatewayRef: ref,
+          },
+        });
 
-      await prisma.$transaction([
-        prisma.job.update({
-          where: { id: transaction.jobId },
+        if (claimed.count === 0) {
+          return { alreadyCompleted: true as const, job: null };
+        }
+
+        const currentJob = await db.job.findUnique({
+          where: { id: transaction.jobId! },
+          select: {
+            id: true,
+            boostedUntil: true,
+            title: true,
+            address: true,
+            budget: true,
+            latitude: true,
+            longitude: true,
+            urgency: true,
+          },
+        });
+
+        if (!currentJob) {
+          return { alreadyCompleted: false as const, job: null };
+        }
+
+        const currentExpiry = currentJob.boostedUntil ? new Date(currentJob.boostedUntil).getTime() : 0;
+        const baseTime = currentExpiry > Date.now() ? currentExpiry : Date.now();
+        const expiresAt = new Date(baseTime + additionalMs);
+
+        await db.job.update({
+          where: { id: transaction.jobId! },
           data: {
             isBoosted: true,
             boostedUntil: expiresAt,
             urgency: "URGENT",
           },
-        }),
-        prisma.transaction.update({
-          where: { id: transaction.id },
-          data: {
-            status: PaymentStatus.COMPLETED,
+        });
+
+        return { alreadyCompleted: false as const, job: currentJob };
+      });
+
+      if (outcome.alreadyCompleted) {
+        return {
+          success: true,
+          details: {
+            type: transaction.type,
+            itemTitle,
+            days,
+            amount: transaction.amount,
             gatewayRef: ref,
           },
-        }),
-      ]);
+        };
+      }
 
-      if (currentJob) {
+      if (outcome.job) {
         const { dispatchUrgentBroadcastForJob } = await import("@/app/actions/job");
-        await dispatchUrgentBroadcastForJob(currentJob).catch(() => 0);
+        await dispatchUrgentBroadcastForJob(outcome.job).catch(() => 0);
       }
 
       // Notification
@@ -408,36 +516,59 @@ export async function verifyAndCompletePayment(input: {
           type: "SYSTEM",
           title: "🚀 Job Boost Activated!",
           titleNe: "🚀 काम बुस्ट सक्रिय भयो!",
-          message: `Your job "${transaction.job?.title || currentJob?.title || "listing"}" is now boosted at the top for ${days} days!`,
-          messageNe: `तपाईंको काम "${transaction.job?.title || currentJob?.title || "काम"}" अब ${days} दिनको लागि शीर्ष स्थानमा बुस्ट गरिएको छ!`,
+          message: `Your job "${transaction.job?.title || outcome.job?.title || "listing"}" is now boosted at the top for ${days} days!`,
+          messageNe: `तपाईंको काम "${transaction.job?.title || outcome.job?.title || "काम"}" अब ${days} दिनको लागि शीर्ष स्थानमा बुस्ट गरिएको छ!`,
           link: "/jobs",
         },
       });
     } else if (transaction.type === TransactionType.FEATURE_PROFILE) {
-      const currentWorker = await prisma.workerProfile.findUnique({
-        where: { userId: user.id },
-        select: { featuredUntil: true },
-      });
-      const currentExpiry = currentWorker?.featuredUntil ? new Date(currentWorker.featuredUntil).getTime() : 0;
-      const baseTime = currentExpiry > Date.now() ? currentExpiry : Date.now();
-      const expiresAt = new Date(baseTime + additionalMs);
+      const outcome = await prisma.$transaction(async (db) => {
+        const claimed = await db.transaction.updateMany({
+          where: {
+            id: transaction.id,
+            status: PaymentStatus.PENDING,
+          },
+          data: {
+            status: PaymentStatus.COMPLETED,
+            gatewayRef: ref,
+          },
+        });
 
-      await prisma.$transaction([
-        prisma.workerProfile.update({
+        if (claimed.count === 0) {
+          return { alreadyCompleted: true as const };
+        }
+
+        const currentWorker = await db.workerProfile.findUnique({
+          where: { userId: user.id },
+          select: { featuredUntil: true },
+        });
+        const currentExpiry = currentWorker?.featuredUntil ? new Date(currentWorker.featuredUntil).getTime() : 0;
+        const baseTime = currentExpiry > Date.now() ? currentExpiry : Date.now();
+        const expiresAt = new Date(baseTime + additionalMs);
+
+        await db.workerProfile.update({
           where: { userId: user.id },
           data: {
             isFeatured: true,
             featuredUntil: expiresAt,
           },
-        }),
-        prisma.transaction.update({
-          where: { id: transaction.id },
-          data: {
-            status: PaymentStatus.COMPLETED,
+        });
+
+        return { alreadyCompleted: false as const };
+      });
+
+      if (outcome.alreadyCompleted) {
+        return {
+          success: true,
+          details: {
+            type: transaction.type,
+            itemTitle,
+            days,
+            amount: transaction.amount,
             gatewayRef: ref,
           },
-        }),
-      ]);
+        };
+      }
 
       // Notification
       await prisma.notification.create({
@@ -471,5 +602,26 @@ export async function verifyAndCompletePayment(input: {
   } catch (err) {
     console.error("Verify payment error:", err);
     return { success: false, error: "Failed to finalize payment." };
+  }
+}
+
+/* ── Mark Canceled/Failed Pending Transaction as FAILED ────── */
+export async function markPaymentFailed(transactionId: string): Promise<{ success: boolean }> {
+  const supabase = await createClient();
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) return { success: false };
+
+  try {
+    await prisma.transaction.updateMany({
+      where: {
+        id: transactionId,
+        userId: user.id,
+        status: PaymentStatus.PENDING,
+      },
+      data: { status: PaymentStatus.FAILED },
+    });
+    return { success: true };
+  } catch {
+    return { success: false };
   }
 }

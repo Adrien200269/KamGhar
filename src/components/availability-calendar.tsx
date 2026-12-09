@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { Calendar, Clock, Check, Loader2 } from "lucide-react";
 import { useLanguage } from "@/components/language-provider";
 
@@ -66,10 +66,21 @@ export default function AvailabilityCalendar({
   const [saving, setSaving] = useState(false);
   const [savedToast, setSavedToast] = useState(false);
 
+  useEffect(() => {
+    const timer = setTimeout(() => setDraft(schedule), 0);
+    return () => clearTimeout(timer);
+  }, [schedule]);
+
+  const mounted = useSyncExternalStore(
+    () => () => {},
+    () => true,
+    () => false,
+  );
+
   const dayKeys = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
-  const todayKey = dayKeys[new Date().getDay()];
+  const todayKey = mounted ? dayKeys[new Date().getDay()] : "";
   const activeSchedule = editable ? draft : schedule;
-  const availableToday = activeSchedule.days.includes(todayKey);
+  const availableToday = todayKey ? activeSchedule.days.includes(todayKey) : false;
 
   const toggleDay = (key: string) => {
     if (!editable) return;
@@ -82,13 +93,19 @@ export default function AvailabilityCalendar({
     });
   };
 
+  const [saveError, setSaveError] = useState(false);
+
   const handleSave = async () => {
     if (!onSave) return;
     setSaving(true);
+    setSaveError(false);
     try {
       await onSave(draft);
       setSavedToast(true);
       setTimeout(() => setSavedToast(false), 2000);
+    } catch {
+      setSaveError(true);
+      setTimeout(() => setSaveError(false), 3000);
     } finally {
       setSaving(false);
     }
@@ -226,7 +243,11 @@ export default function AvailabilityCalendar({
                 <Check className="w-3.5 h-3.5" />
               ) : null}
               <span>
-                {savedToast ? tx("Saved!", "बचत भयो!") : tx("Save Schedule", "तालिका सेभ")}
+                {savedToast
+                  ? tx("Saved!", "बचत भयो!")
+                  : saveError
+                  ? tx("Save Failed", "सेभ असफल")
+                  : tx("Save Schedule", "तालिका सेभ")}
               </span>
             </button>
           </div>

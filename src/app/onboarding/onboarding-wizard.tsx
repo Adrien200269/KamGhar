@@ -121,10 +121,23 @@ export default function OnboardingWizard({
   const [hiringUrgency, setHiringUrgency] = useState<string>("Immediate");
 
   const goNext = () => {
+    setError(null);
+    if (step === 3 && role === "WORKER") {
+      if (selectedSkills.length === 0) {
+        setError("Please select at least one skill before continuing.");
+        return;
+      }
+      const parsedRate = hourlyRate ? parseFloat(hourlyRate) : null;
+      if (parsedRate !== null && (!Number.isFinite(parsedRate) || parsedRate <= 0)) {
+        setError("Hourly rate must be greater than 0.");
+        return;
+      }
+    }
     setDir(1);
     setStep((s) => s + 1);
   };
   const goPrev = () => {
+    setError(null);
     setDir(-1);
     setStep((s) => s - 1);
   };
@@ -184,22 +197,24 @@ export default function OnboardingWizard({
 
       if (role === "WORKER") {
         result = await completeWorkerOnboarding({
+          name: displayName.trim() || undefined,
           bio,
           skills: selectedSkills,
           hourlyRate: hourlyRate ? parseFloat(hourlyRate) : null,
           address: finalAddress,
           latitude: coords.lat,
           longitude: coords.lng,
-          profilePhotoUrl,
+          profilePhotoUrl: profilePhotoUrl || AVATAR_PRESETS[0],
         });
       } else {
         result = await completeRecruiterOnboarding({
+          name: displayName.trim() || undefined,
           bio,
           businessName: businessName || displayName,
           address: finalAddress,
           latitude: coords.lat,
           longitude: coords.lng,
-          profilePhotoUrl,
+          profilePhotoUrl: profilePhotoUrl || AVATAR_PRESETS[0],
         });
       }
 
@@ -575,6 +590,12 @@ export default function OnboardingWizard({
 
                   {role === "WORKER" ? (
                     <div className="space-y-5">
+                      {error && (
+                        <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 text-xs flex items-center gap-2">
+                          <AlertCircle className="w-4 h-4 flex-shrink-0" />
+                          {error}
+                        </div>
+                      )}
                       {/* Skills Selection */}
                       <div>
                         <div className="flex items-center justify-between mb-2">
@@ -940,7 +961,7 @@ export default function OnboardingWizard({
             <p className="text-center mt-4 text-xs text-slate-400 dark:text-slate-500">
               <button
                 type="button"
-                onClick={() => router.push("/dashboard")}
+                onClick={() => router.push("/dashboard?skipOnboarding=true")}
                 className="hover:text-slate-600 dark:hover:text-slate-300 underline underline-offset-2 transition-colors cursor-pointer"
               >
                 Skip for now — I&apos;ll complete my profile details later

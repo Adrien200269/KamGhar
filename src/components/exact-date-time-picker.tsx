@@ -242,6 +242,8 @@ export default function ExactDateTimePicker({
   };
 
   const handleQuickInOneHour = () => {
+    setHourDraft(null);
+    setMinDraft(null);
     const base = nowTick ?? new Date();
     const target = new Date(base.getTime() + 60 * 60 * 1000);
     const targetDay = startOfDay(target);
@@ -749,7 +751,11 @@ export default function ExactDateTimePicker({
                   <button
                     key={preset.label}
                     type="button"
-                    onClick={() => onChange(selectedDate, preset.h, preset.m)}
+                    onClick={() => {
+                      setHourDraft(null);
+                      setMinDraft(null);
+                      onChange(selectedDate, preset.h, preset.m);
+                    }}
                     className={`px-2 py-1 rounded-lg text-[10px] font-bold transition cursor-pointer ${
                       active
                         ? "bg-orange-600 text-white"

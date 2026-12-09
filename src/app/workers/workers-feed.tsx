@@ -1,7 +1,8 @@
 "use client";
 
-import { useState, useTransition, useMemo } from "react";
+import { useState, useTransition, useMemo, useRef, useEffect } from "react";
 import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   Search,
@@ -122,16 +123,32 @@ function isNotAdminWorker(w: WorkerItem) {
 
 export default function WorkersFeed({
   initialWorkers,
+  initialSearch = "",
+  currentUserRole = null,
 }: {
   initialWorkers: WorkerItem[];
+  initialSearch?: string;
+  currentUserRole?: string | null;
 }) {
+  const searchParams = useSearchParams();
+  const paramSearch = searchParams.get("search") || initialSearch;
+  const paramSkill = searchParams.get("skill") || "ALL";
+  const paramDistrict = searchParams.get("district") || "ALL";
   const { lang, t, tx } = useLanguage();
   const [workers, setWorkers] = useState<WorkerItem[]>(() =>
     initialWorkers.filter(isNotAdminWorker)
   );
-  const [search, setSearch] = useState("");
-  const [selectedSkill, setSelectedSkill] = useState("ALL");
-  const [selectedDistrict, setSelectedDistrict] = useState("ALL");
+  const [search, setSearch] = useState(paramSearch);
+  const searchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const latestReqRef = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
+    };
+  }, []);
+  const [selectedSkill, setSelectedSkill] = useState(paramSkill);
+  const [selectedDistrict, setSelectedDistrict] = useState(paramDistrict);
   const [onlyAvailable, setOnlyAvailable] = useState(false);
   const [onlyVerified, setOnlyVerified] = useState(false);
 
@@ -213,6 +230,8 @@ export default function WorkersFeed({
     initialMessages?: MessageItem[];
   } | null>(null);
 
+  const router = useRouter();
+
   const handleStartChat = async (worker: WorkerItem) => {
     try {
       setChatLoadingId(worker.userId);
@@ -228,6 +247,11 @@ export default function WorkersFeed({
         initialMessages: res.messages,
       });
     } catch (err) {
+      const msg = err instanceof Error ? err.message : "";
+      if (msg.toLowerCase().includes("not authenticated")) {
+        router.push("/login?next=/workers");
+        return;
+      }
       console.error("Could not start chat:", err);
     } finally {
       setChatLoadingId(null);
@@ -243,6 +267,7 @@ export default function WorkersFeed({
     newAvail = onlyAvailable,
     newVerif = onlyVerified
   ) => {
+    const reqId = ++latestReqRef.current;
     startTransition(async () => {
       const updated = await getPublicWorkers({
         search: newSearch,
@@ -251,6 +276,7 @@ export default function WorkersFeed({
         availableOnly: newAvail,
         verifiedOnly: newVerif,
       });
+      if (reqId !== latestReqRef.current) return;
       setWorkers(
         (updated as unknown as WorkerItem[]).filter(isNotAdminWorker)
       );
@@ -303,8 +329,12 @@ export default function WorkersFeed({
               type="text"
               value={search}
               onChange={(e) => {
-                setSearch(e.target.value);
-                handleFilterChange(e.target.value);
+                const val = e.target.value;
+                setSearch(val);
+                if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
+                searchDebounceRef.current = setTimeout(() => {
+                  handleFilterChange(val);
+                }, 250);
               }}
               placeholder={tx("Search by worker name, skill, or area (e.g. Electrician, Lalitpur)...", "कामदारको नाम, सीप वा स्थान खोज्नुहोस् (उदा. इलेक्ट्रीसियन, ललितपुर)...")}
               className="w-full pl-10 pr-4 py-3 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-2xl text-sm focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 transition-all text-slate-900 dark:text-white placeholder:text-slate-400"
@@ -596,13 +626,14 @@ export default function WorkersFeed({
                         </span>
                         {worker.isFeatured && (() => {
                           const bInfo = getRemainingBoostInfo(worker.featuredUntil, lang);
+                          if (!bInfo?.isActive) return null;
                           return (
                             <span
-                              title={bInfo?.expiryDateFormatted ? `Featured until ${bInfo.expiryDateFormatted}` : undefined}
+                              title={bInfo.expiryDateFormatted ? `Featured until ${bInfo.expiryDateFormatted}` : undefined}
                               className="inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800/60"
                             >
                               <Sparkles className="w-2.5 h-2.5 text-amber-500" />
-                              <span>Featured{bInfo?.isActive ? ` (${bInfo.shortFormatted})` : ""}</span>
+                              <span>Featured ({bInfo.shortFormatted})</span>
                             </span>
                           );
                         })()}
@@ -750,7 +781,7 @@ export default function WorkersFeed({
                     />
                   ) : (
                     <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-orange-500 to-amber-500 text-white font-extrabold text-xl flex items-center justify-center shadow-md shadow-orange-500/20">
-                      {selectedWorkerDetails.name[0].toUpperCase()}
+                      {(selectedWorkerDetails.name?.[0] || "W").toUpperCase()}
                     </div>
                   )}
                   <div>
@@ -916,7 +947,7 @@ export default function WorkersFeed({
                       const clientName =
                         rev.author.recruiterProfile?.businessName ||
                         rev.author.recruiterProfile?.name ||
-                        rev.author.email.split("@")[0];
+                        "Verified Client";
 
                       return (
                         <div
@@ -1007,12 +1038,12 @@ export default function WorkersFeed({
                       );
                     })()}
                   </>
-                ) : (
+                ) : selectedWorkerDetails.user.email ? (
                   <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-slate-500 text-xs flex items-center gap-2">
                     <Phone className="w-4 h-4 text-slate-400" />
                     <span>Phone number not provided yet</span>
                   </div>
-                )}
+                ) : null}
 
                 <button
                   type="button"
@@ -1030,16 +1061,29 @@ export default function WorkersFeed({
                   <span className="text-xs underline font-semibold">Chat</span>
                 </button>
 
-                <a
-                  href={`mailto:${selectedWorkerDetails.user.email}`}
-                  className="flex items-center justify-between p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-semibold text-xs hover:bg-slate-100 transition-colors"
-                >
-                  <div className="flex items-center gap-2.5">
-                    <Mail className="w-4 h-4 text-orange-500" />
-                    <span>{selectedWorkerDetails.user.email}</span>
-                  </div>
-                  <span className="text-xs font-semibold text-orange-600 underline">Send Email</span>
-                </a>
+                {selectedWorkerDetails.user.email ? (
+                  <a
+                    href={`mailto:${selectedWorkerDetails.user.email}`}
+                    className="flex items-center justify-between p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-semibold text-xs hover:bg-slate-100 transition-colors"
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <Mail className="w-4 h-4 text-orange-500" />
+                      <span>{selectedWorkerDetails.user.email}</span>
+                    </div>
+                    <span className="text-xs font-semibold text-orange-600 underline">Send Email</span>
+                  </a>
+                ) : (
+                  <Link
+                    href="/login?next=/workers"
+                    className="flex items-center justify-between p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-semibold text-xs hover:bg-slate-100 transition-colors"
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <Mail className="w-4 h-4 text-orange-500" />
+                      <span>Log in to view email &amp; phone contact</span>
+                    </div>
+                    <span className="text-xs font-semibold text-orange-600 underline">Log In</span>
+                  </Link>
+                )}
               </div>
 
               <div>
@@ -1067,7 +1111,7 @@ export default function WorkersFeed({
           recipientPhone={activeChat.recipientPhone}
           recipientVerified={activeChat.recipientVerified}
           currentUserId={activeChat.currentUserId}
-          currentUserRole="RECRUITER"
+          currentUserRole={currentUserRole === "WORKER" ? "WORKER" : "RECRUITER"}
           initialMessages={activeChat.initialMessages}
         />
       )}

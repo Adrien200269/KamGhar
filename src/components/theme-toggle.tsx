@@ -7,6 +7,7 @@ import { useTheme } from "./theme-provider";
 export default function ThemeToggle() {
   const { resolvedTheme, setTheme } = useTheme();
   const isDark = resolvedTheme === "dark";
+  const isReady = resolvedTheme !== null;
 
   return (
     <motion.button
@@ -17,7 +18,7 @@ export default function ThemeToggle() {
       className="relative p-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white/80 dark:bg-slate-900/80 text-slate-700 dark:text-slate-200 hover:text-orange-600 dark:hover:text-orange-400 hover:border-orange-300 dark:hover:border-orange-500/50 shadow-sm transition-colors cursor-pointer flex items-center justify-center overflow-hidden"
     >
       <AnimatePresence mode="wait" initial={false}>
-        {isDark ? (
+        {isReady && isDark ? (
           <motion.div
             key="sun"
             initial={{ opacity: 0, rotate: -90, scale: 0.7 }}

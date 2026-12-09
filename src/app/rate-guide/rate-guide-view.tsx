@@ -59,7 +59,10 @@ export default function RateGuideView() {
 
   const filteredTasks = useMemo(() => {
     if (!searchQuery.trim()) {
-      return activeCategoryData.tasks;
+      return activeCategoryData.tasks.map((task) => ({
+        task,
+        categoryName: activeCategoryData.category,
+      }));
     }
     const q = searchQuery.toLowerCase().trim();
     // Search across all categories if query is provided
@@ -78,7 +81,7 @@ export default function RateGuideView() {
         }
       });
     });
-    return allMatching.map((item) => item.task);
+    return allMatching;
   }, [searchQuery, activeCategoryData]);
 
   const handleQuantityChange = (taskId: string, delta: number) => {
@@ -89,9 +92,9 @@ export default function RateGuideView() {
     });
   };
 
-  const handlePostWithBudget = (task: ServiceTask, totalBudget: number) => {
+  const handlePostWithBudget = (task: ServiceTask, totalBudget: number, categoryName: string) => {
     openPostJobModal({
-      category: selectedCategory,
+      category: categoryName,
       budget: totalBudget.toString(),
       title: `${task.nameEn} service`,
     });
@@ -287,7 +290,7 @@ export default function RateGuideView() {
               </button>
             </div>
           ) : (
-            filteredTasks.map((task) => {
+            filteredTasks.map(({ task, categoryName }) => {
               const qty = taskQuantities[task.id] || 1;
               const estimate = calculateEstimatedRate({
                 task,
@@ -386,7 +389,7 @@ export default function RateGuideView() {
                     {/* Post with this budget button */}
                     <button
                       type="button"
-                      onClick={() => handlePostWithBudget(task, totalRecommended)}
+                      onClick={() => handlePostWithBudget(task, totalRecommended, categoryName)}
                       className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-orange-600 hover:bg-orange-700 text-white font-bold text-xs shadow-sm shadow-orange-500/20 transition-all cursor-pointer"
                     >
                       <span>{tx("Post with this Budget", "यो बजेटमा पोस्ट गर्नुहोस्")}</span>

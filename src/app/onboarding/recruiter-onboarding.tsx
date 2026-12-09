@@ -915,7 +915,7 @@ export default function RecruiterOnboarding({
                     <div className="flex items-start gap-3.5">
                       <div className="relative w-16 h-16 rounded-2xl overflow-hidden border-2 border-orange-500 flex-shrink-0 shadow-md">
                         <img
-                          src={profilePhotoUrl}
+                          src={profilePhotoUrl || RECRUITER_LOGOS[0]}
                           alt="Recruiter Preview"
                           className="w-full h-full object-cover"
                         />

@@ -35,7 +35,24 @@ export async function sendHiredEmail(params: SendHiredEmailParams): Promise<{
   const siteUrl = await getSiteUrl();
   const dashboardUrl = `${siteUrl}/dashboard`;
 
-  const formattedRate = budgetOrRate ? `Rs. ${Number(budgetOrRate).toLocaleString()}` : "Agreed Rate";
+  const hasBudget = budgetOrRate !== null && budgetOrRate !== undefined && String(budgetOrRate).trim() !== "";
+  const numericBudget = hasBudget ? Number(budgetOrRate) : NaN;
+  const formattedRate = hasBudget
+    ? Number.isFinite(numericBudget)
+      ? `Rs. ${numericBudget.toLocaleString()}`
+      : escapeHtml(String(budgetOrRate))
+    : "Agreed Rate";
+
+  const safeWorkerName = escapeHtml(workerName);
+  const safeCategory = escapeHtml(category);
+  const safeJobTitle = escapeHtml(jobTitle);
+  const safeLocation = escapeHtml(location);
+  const safeRecruiterName = escapeHtml(recruiterName);
+  const safeRecruiterBusiness = recruiterBusiness ? escapeHtml(recruiterBusiness) : "";
+  const safeRecruiterEmail = escapeHtml(recruiterEmail);
+  const safeRecruiterEmailHref = encodeURIComponent(recruiterEmail.trim());
+  const safeRecruiterPhone = recruiterPhone ? escapeHtml(recruiterPhone) : "";
+  const safeRecruiterPhoneHref = recruiterPhone ? recruiterPhone.replace(/[^0-9+]/g, "") : "";
 
   const htmlContent = `
     <!DOCTYPE html>
@@ -62,12 +79,12 @@ export async function sendHiredEmail(params: SendHiredEmailParams): Promise<{
       <body>
         <div class="container">
           <div class="header">
-            <h1>🎉 Congratulations, ${workerName}!</h1>
+            <h1>🎉 Congratulations, ${safeWorkerName}!</h1>
             <p>You have been officially hired on KamGhar</p>
           </div>
           <div class="content">
-            <span class="badge">${category}</span>
-            <h2 style="margin: 0 0 12px 0; font-size: 20px; color: #0f172a;">${jobTitle}</h2>
+            <span class="badge">${safeCategory}</span>
+            <h2 style="margin: 0 0 12px 0; font-size: 20px; color: #0f172a;">${safeJobTitle}</h2>
             <p style="font-size: 14px; line-height: 1.6; color: #475569; margin: 0 0 20px 0;">
               Great news! The client has accepted your application. You are now matched for this requirement. Please get in touch with the client to coordinate dates and equipment.
             </p>
@@ -75,11 +92,11 @@ export async function sendHiredEmail(params: SendHiredEmailParams): Promise<{
             <div class="card">
               <div class="card-row">
                 <span class="label">Client Name:</span>
-                <span class="value">${recruiterName}${recruiterBusiness ? ` (${recruiterBusiness})` : ""}</span>
+                <span class="value">${safeRecruiterName}${safeRecruiterBusiness ? ` (${safeRecruiterBusiness})` : ""}</span>
               </div>
               <div class="card-row">
                 <span class="label">Job Location:</span>
-                <span class="value">${location}, Nepal</span>
+                <span class="value">${safeLocation}, Nepal</span>
               </div>
               <div class="card-row">
                 <span class="label">Agreed Compensation:</span>
@@ -87,13 +104,13 @@ export async function sendHiredEmail(params: SendHiredEmailParams): Promise<{
               </div>
               <div class="card-row">
                 <span class="label">Client Email:</span>
-                <span class="value"><a href="mailto:${recruiterEmail}" style="color: #ea580c; text-decoration: none;">${recruiterEmail}</a></span>
+                <span class="value"><a href="mailto:${safeRecruiterEmailHref}" style="color: #ea580c; text-decoration: none;">${safeRecruiterEmail}</a></span>
               </div>
               ${
-                recruiterPhone
+                safeRecruiterPhone
                   ? `<div class="card-row">
                       <span class="label">Client Phone:</span>
-                      <span class="value"><a href="tel:${recruiterPhone}" style="color: #16a34a; text-decoration: none;">${recruiterPhone}</a></span>
+                      <span class="value"><a href="tel:${safeRecruiterPhoneHref}" style="color: #16a34a; text-decoration: none;">${safeRecruiterPhone}</a></span>
                     </div>`
                   : ""
               }
@@ -131,21 +148,29 @@ ${recruiterPhone ? `Phone: ${recruiterPhone}\n` : ""}
 View your dashboard: ${dashboardUrl}
   `.trim();
 
-  const gmailUser = process.env.GMAIL_USER || process.env.SMTP_USER;
-  const gmailPass = process.env.GMAIL_APP_PASSWORD || process.env.SMTP_PASS;
+  const smtpUser = process.env.GMAIL_USER || process.env.SMTP_USER;
+  const smtpPass = process.env.GMAIL_APP_PASSWORD || process.env.SMTP_PASS;
+  const smtpHost = process.env.SMTP_HOST;
+  const smtpPort = Number(process.env.SMTP_PORT || 587);
 
-  if (gmailUser && gmailPass) {
+  if (smtpUser && smtpPass) {
     try {
-      const transporter = nodemailer.createTransport({
-        service: "gmail",
-        auth: {
-          user: gmailUser,
-          pass: gmailPass,
-        },
-      });
+      const transporter = nodemailer.createTransport(
+        smtpHost
+          ? {
+              host: smtpHost,
+              port: smtpPort,
+              secure: smtpPort === 465,
+              auth: { user: smtpUser, pass: smtpPass },
+            }
+          : {
+              service: "gmail",
+              auth: { user: smtpUser, pass: smtpPass },
+            }
+      );
 
       await transporter.sendMail({
-        from: `"KamGhar Nepal" <${gmailUser}>`,
+        from: `"KamGhar Nepal" <${smtpUser}>`,
         to: workerEmail,
         subject: `🎉 You are hired on KamGhar: ${jobTitle}`,
         text: textContent,
@@ -200,9 +225,11 @@ export async function sendFeedbackEmail(params: SendFeedbackEmailParams): Promis
 }> {
   const { category, rating, message, submitterEmail, submitterName, pageUrl } = params;
 
-  const gmailUser = process.env.GMAIL_USER || process.env.SMTP_USER;
-  const gmailPass = process.env.GMAIL_APP_PASSWORD || process.env.SMTP_PASS;
-  const recipient = process.env.FEEDBACK_TO_EMAIL || gmailUser;
+  const smtpUser = process.env.GMAIL_USER || process.env.SMTP_USER;
+  const smtpPass = process.env.GMAIL_APP_PASSWORD || process.env.SMTP_PASS;
+  const smtpHost = process.env.SMTP_HOST;
+  const smtpPort = Number(process.env.SMTP_PORT || 587);
+  const recipient = process.env.FEEDBACK_TO_EMAIL || smtpUser;
 
   const stars = rating ? `${"★".repeat(rating)}${"☆".repeat(5 - rating)} (${rating}/5)` : "Not rated";
   const safeMessage = escapeHtml(message).replaceAll("\n", "<br />");
@@ -265,18 +292,24 @@ export async function sendFeedbackEmail(params: SendFeedbackEmailParams): Promis
     message,
   ].join("\n");
 
-  if (gmailUser && gmailPass && recipient) {
+  if (smtpUser && smtpPass && recipient) {
     try {
-      const transporter = nodemailer.createTransport({
-        service: "gmail",
-        auth: {
-          user: gmailUser,
-          pass: gmailPass,
-        },
-      });
+      const transporter = nodemailer.createTransport(
+        smtpHost
+          ? {
+              host: smtpHost,
+              port: smtpPort,
+              secure: smtpPort === 465,
+              auth: { user: smtpUser, pass: smtpPass },
+            }
+          : {
+              service: "gmail",
+              auth: { user: smtpUser, pass: smtpPass },
+            }
+      );
 
       await transporter.sendMail({
-        from: `"KamGhar Feedback" <${gmailUser}>`,
+        from: `"KamGhar Feedback" <${smtpUser}>`,
         to: recipient,
         ...(submitterEmail ? { replyTo: submitterEmail } : {}),
         subject: `[KamGhar Feedback • ${category}] ${rating ? `${rating}★ ` : ""}from ${submitterName || submitterEmail || "Guest"}`,

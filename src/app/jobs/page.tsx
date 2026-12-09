@@ -10,14 +10,27 @@ export const metadata = {
   description: "Find nearby freelance work, repair jobs, domestic gigs, and trade opportunities across Nepal.",
 };
 
-export default async function JobsPage() {
+export default async function JobsPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ search?: string; category?: string; district?: string }>;
+}) {
+  const params = await searchParams;
+  const initialSearch = params?.search?.trim() || undefined;
+  const initialCategory = params?.category?.trim() || undefined;
+  const initialDistrict = params?.district?.trim() || undefined;
+
   const [dbUser, initialJobs] = await Promise.all([
     getCurrentUserProfile(),
-    getJobs(),
+    getJobs({
+      search: initialSearch,
+      category: initialCategory && initialCategory !== "ALL" ? initialCategory : undefined,
+      district: initialDistrict && initialDistrict !== "ALL" ? initialDistrict : undefined,
+    }),
   ]);
 
   const appliedJobIds = dbUser
-    ? await getAppliedJobIds(dbUser.id)
+    ? await getAppliedJobIds()
     : [];
 
   const profile = dbUser?.role === "WORKER"

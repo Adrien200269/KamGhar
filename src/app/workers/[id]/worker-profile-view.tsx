@@ -126,6 +126,7 @@ export default function WorkerProfileView({
       setActiveChatConvoId(res.conversationId);
     } catch (err) {
       console.error("Failed to start chat:", err);
+      alert("Could not open chat right now. Please try again.");
     } finally {
       setIsStartingChat(false);
     }
@@ -133,13 +134,18 @@ export default function WorkerProfileView({
 
   const handleDirectHireSubmit = () => {
     setHireError(null);
+    const parsedBudget = hireBudget ? parseFloat(hireBudget) : undefined;
+    if (parsedBudget !== undefined && (!Number.isFinite(parsedBudget) || parsedBudget <= 0)) {
+      setHireError("Budget must be greater than 0.");
+      return;
+    }
     startHireTransition(async () => {
       const res = await requestDirectHire({
         workerId: worker.id,
         jobId: selectedJobId !== "NEW" ? selectedJobId : undefined,
         title: selectedJobId === "NEW" ? hireTitle : undefined,
         category: selectedJobId === "NEW" ? hireCategory : undefined,
-        budget: hireBudget ? parseFloat(hireBudget) : undefined,
+        budget: parsedBudget,
         address: hireAddress || profile.address,
         scheduledTime: hireTime,
       });
@@ -604,7 +610,7 @@ export default function WorkerProfileView({
                   </div>
                   {rev.comment && (
                     <p className="text-xs text-slate-600 dark:text-slate-300 italic">
-                      "{rev.comment}"
+                      &ldquo;{rev.comment}&rdquo;
                     </p>
                   )}
                   {rev.job && (
@@ -708,6 +714,7 @@ export default function WorkerProfileView({
                     </label>
                     <input
                       type="number"
+                      min={1}
                       value={hireBudget}
                       onChange={(e) => setHireBudget(e.target.value)}
                       placeholder="1200"
