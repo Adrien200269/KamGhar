@@ -1,9 +1,8 @@
 import { Suspense } from "react";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
-import HomeView, { type LandingStats } from "@/components/home-view";
+import HomeView from "@/components/home-view";
 import { getActiveAds } from "@/app/actions/ads";
-import { prisma } from "@/lib/prisma";
 
 export const dynamic = "force-dynamic";
 
@@ -17,32 +16,7 @@ export default async function Home() {
     redirect("/dashboard");
   }
 
-  const defaultStats: LandingStats = {
-    workersCount: 0,
-    verifiedWorkersCount: 0,
-    openJobsCount: 0,
-    completedJobsCount: 0,
-  };
-
-  const [landingAds, stats] = await Promise.all([
-    getActiveAds("LANDING", "ALL"),
-    (async (): Promise<LandingStats> => {
-      try {
-        const [workersCount, verifiedWorkersCount, openJobsCount, completedJobsCount] =
-          await Promise.all([
-            prisma.workerProfile.count({ where: { user: { role: "WORKER" } } }),
-            prisma.workerProfile.count({
-              where: { kycStatus: "VERIFIED", user: { role: "WORKER" } },
-            }),
-            prisma.job.count({ where: { status: "OPEN" } }),
-            prisma.job.count({ where: { status: "COMPLETED" } }),
-          ]);
-        return { workersCount, verifiedWorkersCount, openJobsCount, completedJobsCount };
-      } catch {
-        return defaultStats;
-      }
-    })(),
-  ]);
+  const landingAds = await getActiveAds("LANDING", "ALL");
 
   return (
     <Suspense
@@ -52,7 +26,7 @@ export default async function Home() {
         </div>
       }
     >
-      <HomeView ads={landingAds} stats={stats} />
+      <HomeView ads={landingAds} />
     </Suspense>
   );
 }
