@@ -322,23 +322,71 @@ export async function updateUserRoleByAdmin(
   }
 }
 
+function normalizeAdminPhone(raw: string): string {
+  const cleaned = raw.replace(/[\s-]/g, "");
+  if (!cleaned) return "";
+  if (cleaned.startsWith("+")) return cleaned;
+  if (cleaned.startsWith("977") && cleaned.length >= 11) return `+${cleaned}`;
+  return `+977${cleaned.replace(/^0/, "")}`;
+}
+
 export async function toggleUserPhoneVerifiedByAdmin(
   targetUserId: string,
-  phoneVerified: boolean
-): Promise<AdminActionResult> {
+  phoneVerified: boolean,
+  phoneInput?: string
+): Promise<AdminActionResult<{ phone: string | null; phoneVerified: boolean }>> {
   const admin = await getAdminCaller();
   if (!admin || admin.role !== "ADMIN") {
     return { success: false, error: "Unauthorized: Admin access required." };
   }
 
   try {
-    await prisma.user.update({
+    const target = await prisma.user.findUnique({
       where: { id: targetUserId },
-      data: { phoneVerified },
+      select: { id: true, phone: true, phoneVerified: true },
+    });
+
+    if (!target) {
+      return { success: false, error: "User account not found." };
+    }
+
+    let nextPhone = target.phone;
+    if (phoneInput !== undefined) {
+      const trimmed = phoneInput.trim();
+      if (!trimmed) {
+        return { success: false, error: "Please enter a valid phone number." };
+      }
+      const normalized = normalizeAdminPhone(trimmed);
+      if (normalized.length < 10) {
+        return { success: false, error: "Please enter a valid Nepali mobile number." };
+      }
+      const existing = await prisma.user.findFirst({
+        where: { phone: normalized, NOT: { id: targetUserId } },
+        select: { id: true },
+      });
+      if (existing) {
+        return { success: false, error: "This phone number is already registered to another user." };
+      }
+      nextPhone = normalized;
+    }
+
+    if (phoneVerified && !nextPhone) {
+      return { success: false, error: "Add a phone number before marking it verified." };
+    }
+
+    const updated = await prisma.user.update({
+      where: { id: targetUserId },
+      data: {
+        ...(phoneInput !== undefined ? { phone: nextPhone } : {}),
+        phoneVerified,
+      },
+      select: { phone: true, phoneVerified: true },
     });
 
     revalidatePath("/admin");
-    return { success: true };
+    revalidatePath("/dashboard");
+    revalidatePath("/workers");
+    return { success: true, data: updated };
   } catch (err) {
     const msg = err instanceof Error ? err.message : "Failed to toggle phone verification";
     return { success: false, error: msg };

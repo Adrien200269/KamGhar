@@ -22,6 +22,8 @@ import { getAdminFeedbacksList } from "@/app/actions/feedback";
 import AdminView from "./admin-view";
 import AdminClaimButton from "./admin-claim-button";
 
+export const dynamic = "force-dynamic";
+
 export const metadata = {
   title: "Admin Console - KamGhar",
   description: "Platform management, user moderation, KYC verification, and transaction ledger.",

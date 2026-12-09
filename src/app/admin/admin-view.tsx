@@ -444,6 +444,15 @@ export default function AdminView({
   const [userKycFilter, setUserKycFilter] = useState<string>("ALL");
   const [roleChangeTarget, setRoleChangeTarget] = useState<{ user: AdminUser; newRole: UserRole } | null>(null);
   const [deleteUserTarget, setDeleteUserTarget] = useState<AdminUser | null>(null);
+  const [phoneOverrides, setPhoneOverrides] = useState<
+    Record<string, { phone?: string | null; phoneVerified: boolean }>
+  >({});
+  const [phoneVerifyPendingId, setPhoneVerifyPendingId] = useState<string | null>(null);
+  const [phoneEditTarget, setPhoneEditTarget] = useState<{
+    userId: string;
+    email: string;
+    phone: string;
+  } | null>(null);
 
   const filteredUsers = useMemo(() => {
     return initialUsers.filter((u) => {
@@ -710,16 +719,62 @@ export default function AdminView({
     });
   };
 
-  const handleTogglePhoneVerified = async (user: AdminUser) => {
-    startTransition(async () => {
-      const res = await toggleUserPhoneVerifiedByAdmin(user.id, !user.phoneVerified);
+  const handleTogglePhoneVerified = async (
+    userId: string,
+    email: string,
+    nextVerified: boolean
+  ) => {
+    setPhoneVerifyPendingId(userId);
+    try {
+      const res = await toggleUserPhoneVerifiedByAdmin(userId, nextVerified);
       if (res.success) {
-        showToast(`Phone verification updated for ${user.email}`);
+        setPhoneOverrides((prev) => ({
+          ...prev,
+          [userId]: {
+            phone: res.data?.phone ?? prev[userId]?.phone,
+            phoneVerified: res.data?.phoneVerified ?? nextVerified,
+          },
+        }));
+        showToast(
+          nextVerified
+            ? `Phone verified for ${email}`
+            : `Phone marked unverified for ${email}`
+        );
         router.refresh();
       } else {
-        showToast(res.error || "Failed to toggle phone", "error");
+        showToast(res.error || "Failed to update phone verification", "error");
       }
-    });
+    } finally {
+      setPhoneVerifyPendingId(null);
+    }
+  };
+
+  const handleSaveAndVerifyPhone = async () => {
+    if (!phoneEditTarget) return;
+    setPhoneVerifyPendingId(phoneEditTarget.userId);
+    try {
+      const res = await toggleUserPhoneVerifiedByAdmin(
+        phoneEditTarget.userId,
+        true,
+        phoneEditTarget.phone
+      );
+      if (res.success) {
+        setPhoneOverrides((prev) => ({
+          ...prev,
+          [phoneEditTarget.userId]: {
+            phone: res.data?.phone ?? phoneEditTarget.phone,
+            phoneVerified: true,
+          },
+        }));
+        showToast(`Phone saved & verified for ${phoneEditTarget.email}`);
+        setPhoneEditTarget(null);
+        router.refresh();
+      } else {
+        showToast(res.error || "Failed to verify phone number", "error");
+      }
+    } finally {
+      setPhoneVerifyPendingId(null);
+    }
   };
 
   const handleDeleteUser = async () => {
@@ -1292,17 +1347,35 @@ export default function AdminView({
                             <Mail className="w-3.5 h-3.5 text-slate-400 flex-shrink-0" />
                             <span className="truncate">{item.email}</span>
                           </p>
-                          {item.phone && (
-                            <p className="flex items-center gap-1.5">
-                              <Phone className="w-3.5 h-3.5 text-slate-400 flex-shrink-0" />
-                              <span>{item.phone}</span>
-                              {item.phoneVerified && (
-                                <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
-                                  ✓ Verified
-                                </span>
-                              )}
-                            </p>
-                          )}
+                          {item.phone && (() => {
+                            const kycPhoneVerified =
+                              phoneOverrides[item.userId]?.phoneVerified ?? item.phoneVerified;
+                            const isVerifyingThisPhone = phoneVerifyPendingId === item.userId;
+                            return (
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <Phone className="w-3.5 h-3.5 text-slate-400 flex-shrink-0" />
+                                <span>{phoneOverrides[item.userId]?.phone ?? item.phone}</span>
+                                <button
+                                  type="button"
+                                  disabled={isVerifyingThisPhone}
+                                  onClick={() =>
+                                    handleTogglePhoneVerified(item.userId, item.email, !kycPhoneVerified)
+                                  }
+                                  className={`text-[10px] font-bold px-2 py-0.5 rounded-md transition-colors cursor-pointer disabled:opacity-50 ${
+                                    kycPhoneVerified
+                                      ? "bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:text-emerald-300"
+                                      : "bg-amber-50 text-amber-700 border border-amber-200 hover:bg-amber-100 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800"
+                                  }`}
+                                >
+                                  {isVerifyingThisPhone
+                                    ? "Saving..."
+                                    : kycPhoneVerified
+                                    ? "✓ Phone Verified"
+                                    : "Verify Phone"}
+                                </button>
+                              </div>
+                            );
+                          })()}
                         </div>
 
                         <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/60 dark:border-slate-700/60 space-y-1.5 text-xs">
@@ -2514,6 +2587,14 @@ export default function AdminView({
                         })
                       : "—";
 
+                    const effectivePhone =
+                      phoneOverrides[user.id]?.phone !== undefined
+                        ? phoneOverrides[user.id].phone
+                        : user.phone;
+                    const effectivePhoneVerified =
+                      phoneOverrides[user.id]?.phoneVerified ?? user.phoneVerified;
+                    const isVerifyingPhone = phoneVerifyPendingId === user.id;
+
                     return (
                       <tr key={user.id} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/30 transition-colors">
                         <td className="py-3.5 px-4">
@@ -2561,19 +2642,54 @@ export default function AdminView({
                         </td>
 
                         <td className="py-3.5 px-4 text-slate-600 dark:text-slate-400">
-                          {user.phone ? (
-                            <div className="flex items-center gap-1.5">
-                              <span>{user.phone}</span>
+                          {effectivePhone ? (
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span>{effectivePhone}</span>
                               <button
                                 type="button"
-                                onClick={() => handleTogglePhoneVerified(user)}
-                                className="text-[10px] font-bold px-1.5 py-0.2 rounded bg-slate-100 dark:bg-slate-800"
+                                disabled={isVerifyingPhone}
+                                onClick={() =>
+                                  handleTogglePhoneVerified(
+                                    user.id,
+                                    user.email,
+                                    !effectivePhoneVerified
+                                  )
+                                }
+                                title={
+                                  effectivePhoneVerified
+                                    ? tx("Click to mark unverified", "अप्रमाणित गर्न क्लिक गर्नुहोस्")
+                                    : tx("Click to verify phone", "फोन प्रमाणित गर्न क्लिक गर्नुहोस्")
+                                }
+                                className={`text-[10px] font-bold px-2 py-0.5 rounded-md transition-colors cursor-pointer disabled:opacity-50 ${
+                                  effectivePhoneVerified
+                                    ? "bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800"
+                                    : "bg-amber-50 text-amber-700 border border-amber-200 hover:bg-amber-100 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800"
+                                }`}
                               >
-                                {user.phoneVerified ? "✓ Verified" : "Unverified"}
+                                {isVerifyingPhone
+                                  ? tx("Saving...", "बचत हुँदै...")
+                                  : effectivePhoneVerified
+                                  ? tx("✓ Verified", "✓ प्रमाणित")
+                                  : tx("Verify Phone", "प्रमाणित गर्नुहोस्")}
                               </button>
                             </div>
                           ) : (
-                            <span className="text-slate-400 italic">No phone</span>
+                            <div className="flex items-center gap-2">
+                              <span className="text-slate-400 italic">{tx("No phone", "फोन छैन")}</span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPhoneEditTarget({
+                                    userId: user.id,
+                                    email: user.email,
+                                    phone: "",
+                                  })
+                                }
+                                className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-slate-100 hover:bg-orange-50 text-slate-600 hover:text-orange-600 border border-slate-200 hover:border-orange-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700 transition-colors cursor-pointer"
+                              >
+                                {tx("+ Add & Verify", "+ थप्नुहोस् र प्रमाणित")}
+                              </button>
+                            </div>
                           )}
                         </td>
 
@@ -3003,6 +3119,57 @@ export default function AdminView({
                   className="px-4 py-2 text-xs font-bold bg-orange-600 text-white rounded-xl hover:bg-orange-700 disabled:opacity-50 cursor-pointer"
                 >
                   {isPending ? "Updating..." : "Confirm Role Change"}
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Add & Verify Phone Modal */}
+      <AnimatePresence>
+        {phoneEditTarget && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.95 }}
+              className="max-w-md w-full bg-white dark:bg-slate-900 rounded-2xl p-6 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4"
+            >
+              <h4 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+                <Phone className="w-5 h-5 text-orange-600" />
+                <span>{tx("Add & Verify User Phone", "प्रयोगकर्ताको फोन थप्नुहोस् र प्रमाणित गर्नुहोस्")}</span>
+              </h4>
+              <p className="text-xs text-slate-600 dark:text-slate-400">
+                {tx("Enter a Nepali mobile number for", "फोन नम्बर राख्नुहोस्:")}{" "}
+                <span className="font-bold text-slate-900 dark:text-white">{phoneEditTarget.email}</span>
+              </p>
+              <input
+                type="tel"
+                value={phoneEditTarget.phone}
+                onChange={(e) =>
+                  setPhoneEditTarget({ ...phoneEditTarget, phone: e.target.value })
+                }
+                placeholder="e.g. 9841234567 or +9779841234567"
+                className="w-full px-3 py-2.5 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500"
+              />
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPhoneEditTarget(null)}
+                  className="px-4 py-2 text-xs font-semibold text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl cursor-pointer"
+                >
+                  {tx("Cancel", "रद्द गर्नुहोस्")}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveAndVerifyPhone}
+                  disabled={phoneVerifyPendingId === phoneEditTarget.userId || !phoneEditTarget.phone.trim()}
+                  className="px-4 py-2 text-xs font-bold bg-emerald-600 text-white rounded-xl hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+                >
+                  {phoneVerifyPendingId === phoneEditTarget.userId
+                    ? tx("Saving...", "बचत हुँदै...")
+                    : tx("Save & Verify Phone", "बचत र प्रमाणित गर्नुहोस्")}
                 </button>
               </div>
             </motion.div>
