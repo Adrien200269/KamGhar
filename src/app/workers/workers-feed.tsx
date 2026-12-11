@@ -37,6 +37,10 @@ import { getOrCreateConversation, type MessageItem } from "@/app/actions/chat";
 import { useLanguage } from "@/components/language-provider";
 import { calculateHaversineDistanceKm, formatDistance } from "@/lib/geo";
 import { getRemainingBoostInfo } from "@/lib/boost";
+import {
+  usePostgresChanges,
+  useDebouncedRealtimeCallback,
+} from "@/lib/supabase/realtime";
 import dynamic from "next/dynamic";
 
 const InteractiveMapView = dynamic(() => import("@/components/interactive-map-view"), { ssr: false });
@@ -324,7 +328,33 @@ export default function WorkersFeed({
     return () => clearTimeout(timer);
   }, [initialWorkers, paramSearch, paramSkill, paramDistrict, silentRefetchWorkers]);
 
-  // Automatic background refetching on tab focus, new notifications, and interval
+  const [realtimeStatus, setRealtimeStatus] = useState<string>("CONNECTING");
+
+  const scheduleRealtimeRefetch = useDebouncedRealtimeCallback(() => {
+    void silentRefetchWorkers(true);
+  }, 300);
+
+  usePostgresChanges({
+    channelName: "workers-feed",
+    enabled: true,
+    onStatusChange: setRealtimeStatus,
+    bindings: [
+      {
+        event: "*",
+        schema: "public",
+        table: "worker_profiles",
+        onEvent: scheduleRealtimeRefetch,
+      },
+      {
+        event: "*",
+        schema: "public",
+        table: "reviews",
+        onEvent: scheduleRealtimeRefetch,
+      },
+    ],
+  });
+
+  // Automatic background refetching on tab focus, new notifications, and fallback interval
   useEffect(() => {
     const handleVisibility = () => {
       if (!document.hidden) void silentRefetchWorkers();
@@ -341,7 +371,9 @@ export default function WorkersFeed({
     window.addEventListener("kamghar:new-data", handleNewData);
 
     const interval = setInterval(() => {
-      void silentRefetchWorkers();
+      if (realtimeStatus !== "SUBSCRIBED") {
+        void silentRefetchWorkers();
+      }
     }, 30000);
 
     return () => {
@@ -350,7 +382,7 @@ export default function WorkersFeed({
       window.removeEventListener("kamghar:new-data", handleNewData);
       clearInterval(interval);
     };
-  }, [silentRefetchWorkers]);
+  }, [silentRefetchWorkers, realtimeStatus]);
 
   const handleFilterChange = (
     newSearch = search,

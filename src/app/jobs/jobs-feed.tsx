@@ -38,6 +38,10 @@ import { extractPreferredTiming } from "@/lib/nepali-date";
 import { VoiceNoteRecorder, VoiceNotePlayer } from "@/components/voice-note";
 import { useLanguage } from "@/components/language-provider";
 import { createClient } from "@/lib/supabase/client";
+import {
+  usePostgresChanges,
+  useDebouncedRealtimeCallback,
+} from "@/lib/supabase/realtime";
 import { calculateHaversineDistanceKm, formatDistance, getGoogleMapsDirectionsUrl } from "@/lib/geo";
 import dynamic from "next/dynamic";
 
@@ -111,6 +115,7 @@ export default function JobsFeed({
   const [jobs, setJobs] = useState<JobItem[]>(initialJobs);
   const [appliedIds, setAppliedIds] = useState<Set<string>>(new Set(appliedJobIds));
   const [isLoggedIn, setIsLoggedIn] = useState(initialIsLoggedIn);
+  const [realtimeStatus, setRealtimeStatus] = useState<string>("CONNECTING");
 
   // Filter states
   const [search, setSearch] = useState(paramSearch);
@@ -339,7 +344,40 @@ export default function JobsFeed({
     return () => clearTimeout(timer);
   }, [initialJobs, appliedJobIds, paramSearch, paramCategory, paramDistrict, silentRefetchJobs]);
 
-  // Automatic background refetching on tab focus, new notifications, and interval
+  const scheduleRealtimeRefetch = useDebouncedRealtimeCallback(() => {
+    if (!filterStateRef.current.hasOpenModal) {
+      void silentRefetchJobs(true);
+    }
+  }, 300);
+
+  const jobFeedBindings = useMemo(() => {
+    const base = [
+      {
+        event: "*" as const,
+        schema: "public",
+        table: "jobs",
+        onEvent: scheduleRealtimeRefetch,
+      },
+    ];
+    if (isLoggedIn) {
+      base.push({
+        event: "*" as const,
+        schema: "public",
+        table: "applications",
+        onEvent: scheduleRealtimeRefetch,
+      });
+    }
+    return base;
+  }, [isLoggedIn, scheduleRealtimeRefetch]);
+
+  usePostgresChanges({
+    channelName: "jobs-feed",
+    enabled: true,
+    onStatusChange: setRealtimeStatus,
+    bindings: jobFeedBindings,
+  });
+
+  // Automatic background refetching on tab focus, new notifications, and fallback interval
   useEffect(() => {
     const handleVisibility = () => {
       if (!document.hidden) void silentRefetchJobs();
@@ -356,7 +394,7 @@ export default function JobsFeed({
     window.addEventListener("kamghar:new-data", handleNewData);
 
     const interval = setInterval(() => {
-      if (!filterStateRef.current.hasOpenModal) {
+      if (realtimeStatus !== "SUBSCRIBED" && !filterStateRef.current.hasOpenModal) {
         void silentRefetchJobs();
       }
     }, 30000);
@@ -367,7 +405,7 @@ export default function JobsFeed({
       window.removeEventListener("kamghar:new-data", handleNewData);
       clearInterval(interval);
     };
-  }, [silentRefetchJobs]);
+  }, [silentRefetchJobs, realtimeStatus]);
 
   const handleFilterChange = useCallback(
     (

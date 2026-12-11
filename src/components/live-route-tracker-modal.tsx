@@ -21,6 +21,9 @@ import type { Map, Marker } from "maplibre-gl";
 import { calculateHaversineDistanceKm, formatDistance, getGoogleMapsDirectionsUrl } from "@/lib/geo";
 import { useLanguage } from "./language-provider";
 import { getWorkerTier } from "@/lib/constants";
+import { updateWorkerLiveLocation } from "@/app/actions/profile";
+import { createClient } from "@/lib/supabase/client";
+import { usePostgresChanges } from "@/lib/supabase/realtime";
 
 interface LiveRouteTrackerModalProps {
   isOpen: boolean;
@@ -38,6 +41,7 @@ interface LiveRouteTrackerModalProps {
     rating?: number;
     completedJobs?: number;
   };
+  currentUserId?: string;
   onOpenChat?: () => void;
 }
 
@@ -48,6 +52,7 @@ export default function LiveRouteTrackerModal({
   jobAddress,
   jobCoords,
   worker,
+  currentUserId,
   onOpenChat,
 }: LiveRouteTrackerModalProps) {
   const { lang, t } = useLanguage();
@@ -68,6 +73,88 @@ export default function LiveRouteTrackerModal({
 
   const [simulatedProgress, setSimulatedProgress] = useState(0); // 0 to 1
   const [lastPingTime, setLastPingTime] = useState<Date>(new Date());
+  const [realtimeStatus, setRealtimeStatus] = useState<string>("CONNECTING");
+  const [fetchedUserId, setFetchedUserId] = useState<string>("");
+  const [isSharingGps, setIsSharingGps] = useState(false);
+  const [gpsError, setGpsError] = useState<string | null>(null);
+  const lastGpsPushAtRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (currentUserId) return;
+    let active = true;
+    const supabase = createClient();
+    supabase.auth.getUser().then(({ data }) => {
+      if (active && data.user?.id) setFetchedUserId(data.user.id);
+    });
+    return () => {
+      active = false;
+    };
+  }, [currentUserId]);
+
+  const resolvedUserId = currentUserId || fetchedUserId;
+  const isWorkerSelf = Boolean(resolvedUserId && resolvedUserId === worker.id);
+
+  const applyWorkerCoords = (lat: number, lng: number) => {
+    setWorkerPos({ lat, lng });
+    setLastPingTime(new Date());
+    if (workerMarkerRef.current) {
+      workerMarkerRef.current.setLngLat([lng, lat]);
+    }
+    if (mapRef.current) {
+      mapRef.current.flyTo({ center: [lng, lat], zoom: 15, duration: 1000 });
+    }
+  };
+
+  usePostgresChanges({
+    channelName: `live-route:${worker.id}`,
+    enabled: Boolean(isOpen && worker.id),
+    onStatusChange: setRealtimeStatus,
+    bindings: [
+      {
+        event: "UPDATE",
+        schema: "public",
+        table: "worker_profiles",
+        filter: `userId=eq.${worker.id}`,
+        onEvent: (payload) => {
+          const raw = payload.new as Record<string, unknown>;
+          const lat = typeof raw.latitude === "number" ? raw.latitude : Number(raw.latitude);
+          const lng = typeof raw.longitude === "number" ? raw.longitude : Number(raw.longitude);
+          if (Number.isFinite(lat) && Number.isFinite(lng)) {
+            applyWorkerCoords(lat, lng);
+          }
+        },
+      },
+    ],
+  });
+
+  useEffect(() => {
+    if (!isOpen || !isSharingGps || !isWorkerSelf) return;
+    if (typeof navigator === "undefined" || !navigator.geolocation) return;
+
+    const watchId = navigator.geolocation.watchPosition(
+      (pos) => {
+        setGpsError(null);
+        const lat = pos.coords.latitude;
+        const lng = pos.coords.longitude;
+        applyWorkerCoords(lat, lng);
+
+        const now = Date.now();
+        if (now - lastGpsPushAtRef.current >= 4000) {
+          lastGpsPushAtRef.current = now;
+          void updateWorkerLiveLocation({ latitude: lat, longitude: lng });
+        }
+      },
+      (err) => {
+        setGpsError(err.message || "Unable to read GPS location.");
+        setIsSharingGps(false);
+      },
+      { enableHighAccuracy: true, maximumAge: 3000, timeout: 10000 }
+    );
+
+    return () => {
+      navigator.geolocation.clearWatch(watchId);
+    };
+  }, [isOpen, isSharingGps, isWorkerSelf]);
 
   // Haversine distance
   const currentDistanceKm = calculateHaversineDistanceKm(
@@ -113,14 +200,9 @@ export default function LiveRouteTrackerModal({
     const newLat = baseLat + (targetLat - baseLat) * nextProg;
     const newLng = baseLng + (targetLng - baseLng) * nextProg;
 
-    setWorkerPos({ lat: newLat, lng: newLng });
-    setLastPingTime(new Date());
-
-    if (workerMarkerRef.current) {
-      workerMarkerRef.current.setLngLat([newLng, newLat]);
-    }
-    if (mapRef.current) {
-      mapRef.current.flyTo({ center: [newLng, newLat], zoom: 15, duration: 1200 });
+    applyWorkerCoords(newLat, newLng);
+    if (isWorkerSelf) {
+      void updateWorkerLiveLocation({ latitude: newLat, longitude: newLng });
     }
   };
 
@@ -275,15 +357,57 @@ export default function LiveRouteTrackerModal({
             <div className="absolute top-3 left-3 bg-slate-900/85 backdrop-blur-md text-white px-3 py-1.5 rounded-xl shadow-lg border border-slate-700/60 flex items-center gap-2 text-xs">
               <Radio className="w-3.5 h-3.5 text-emerald-400 animate-pulse" />
               <span className="font-bold">
-                {lang === "ne" ? "सक्रिय जीपीएस ट्र्याकिङ" : "Active Live GPS"}
+                {realtimeStatus === "SUBSCRIBED"
+                  ? lang === "ne"
+                    ? "रियलटाइम जीपीएस सक्रिय"
+                    : "Realtime GPS Live"
+                  : lang === "ne"
+                  ? "सक्रिय जीपीएस ट्र्याकिङ"
+                  : "Active Live GPS"}
               </span>
               <span className="text-[10px] text-slate-400">
                 ({lastPingTime.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })})
               </span>
             </div>
 
-            {/* Map Action Buttons: Google Maps Navigation + Refresh GPS */}
-            <div className="absolute bottom-3 right-3 flex items-center gap-2">
+            {gpsError && (
+              <div className="absolute top-12 left-3 bg-red-900/90 text-white text-[11px] font-semibold px-2.5 py-1 rounded-lg shadow">
+                {gpsError}
+              </div>
+            )}
+
+            {/* Map Action Buttons: Google Maps Navigation + Live GPS Share + Refresh */}
+            <div className="absolute bottom-3 right-3 flex items-center gap-2 flex-wrap justify-end">
+              {isWorkerSelf && (
+                <button
+                  onClick={() => {
+                    if (!isSharingGps && (typeof navigator === "undefined" || !navigator.geolocation)) {
+                      setGpsError("Geolocation is not supported on this device.");
+                      return;
+                    }
+                    setGpsError(null);
+                    setIsSharingGps((prev) => !prev);
+                  }}
+                  type="button"
+                  className={`text-xs font-bold px-3 py-1.5 rounded-xl shadow-md flex items-center gap-1.5 transition-all cursor-pointer ${
+                    isSharingGps
+                      ? "bg-red-600 hover:bg-red-700 text-white"
+                      : "bg-blue-600 hover:bg-blue-700 text-white"
+                  }`}
+                  title="Stream your device GPS to Supabase Realtime"
+                >
+                  <Radio className="w-3.5 h-3.5" />
+                  <span>
+                    {isSharingGps
+                      ? lang === "ne"
+                        ? "जीपीएस बन्द गर्नुहोस्"
+                        : "Stop Live GPS"
+                      : lang === "ne"
+                      ? "लाइभ जीपीएस पठाउनुहोस्"
+                      : "Share Live GPS"}
+                  </span>
+                </button>
+              )}
               <a
                 href={googleMapsUrl}
                 target="_blank"

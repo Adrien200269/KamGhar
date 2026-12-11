@@ -39,6 +39,10 @@ import ExactDateTimePicker from "@/components/exact-date-time-picker";
 import { formatExactScheduledTiming } from "@/lib/nepali-date";
 import { getWorkerWhatsAppUrl } from "@/lib/whatsapp";
 import { getRemainingBoostInfo } from "@/lib/boost";
+import {
+  usePostgresChanges,
+  useDebouncedRealtimeCallback,
+} from "@/lib/supabase/realtime";
 import AvailabilityCalendar, {
   parseAvailabilitySchedule,
 } from "@/components/availability-calendar";
@@ -89,6 +93,8 @@ export default function WorkerProfileView({
     showSafetyModal,
   ]);
 
+  const [realtimeStatus, setRealtimeStatus] = useState<string>("CONNECTING");
+
   const triggerRefresh = useCallback(
     (force = false) => {
       if (typeof document !== "undefined" && document.hidden) return;
@@ -100,6 +106,39 @@ export default function WorkerProfileView({
     },
     [router]
   );
+
+  const scheduleRealtimeRefresh = useDebouncedRealtimeCallback(() => {
+    triggerRefresh(true);
+  }, 300);
+
+  usePostgresChanges({
+    channelName: `worker-profile:${worker.id}`,
+    enabled: Boolean(worker.id),
+    onStatusChange: setRealtimeStatus,
+    bindings: [
+      {
+        event: "UPDATE",
+        schema: "public",
+        table: "worker_profiles",
+        filter: `userId=eq.${worker.id}`,
+        onEvent: scheduleRealtimeRefresh,
+      },
+      {
+        event: "*",
+        schema: "public",
+        table: "reviews",
+        filter: `targetUserId=eq.${worker.id}`,
+        onEvent: scheduleRealtimeRefresh,
+      },
+      {
+        event: "*",
+        schema: "public",
+        table: "applications",
+        filter: `workerId=eq.${worker.id}`,
+        onEvent: scheduleRealtimeRefresh,
+      },
+    ],
+  });
 
   useEffect(() => {
     const handleVisibility = () => {
@@ -117,7 +156,9 @@ export default function WorkerProfileView({
     window.addEventListener("kamghar:new-data", handleNewData);
 
     const interval = setInterval(() => {
-      triggerRefresh();
+      if (realtimeStatus !== "SUBSCRIBED") {
+        triggerRefresh();
+      }
     }, 30000);
 
     return () => {
@@ -126,7 +167,7 @@ export default function WorkerProfileView({
       window.removeEventListener("kamghar:new-data", handleNewData);
       clearInterval(interval);
     };
-  }, [triggerRefresh]);
+  }, [triggerRefresh, realtimeStatus]);
 
   const directWhatsAppUrl = getWorkerWhatsAppUrl({
     phone: worker.phone,

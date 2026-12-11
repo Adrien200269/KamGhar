@@ -18,8 +18,10 @@ import {
 import {
   sendMessage,
   getConversationMessages,
+  markConversationMessagesRead,
   type MessageItem,
 } from "@/app/actions/chat";
+import { usePostgresChanges } from "@/lib/supabase/realtime";
 import {
   RECRUITER_QUICK_TEMPLATES,
   WORKER_QUICK_TEMPLATES,
@@ -88,6 +90,7 @@ export default function ChatModal({
   const [loading, setLoading] = useState(initialMessages === undefined);
   const [sending, setSending] = useState(false);
   const [showTemplates, setShowTemplates] = useState(false);
+  const [realtimeStatus, setRealtimeStatus] = useState<string>("CONNECTING");
   const msgCounterRef = useRef(0);
 
   // Latest message timestamp tracker for incremental polling
@@ -188,36 +191,92 @@ export default function ChatModal({
     };
   }, [isOpen]);
 
-  // Initial load and fast incremental polling
+  // Initial load, Realtime postgres_changes subscription, and low-frequency catch-up
+  usePostgresChanges({
+    channelName: `chat:${conversationId}`,
+    enabled: Boolean(isOpen && conversationId),
+    onStatusChange: setRealtimeStatus,
+    bindings: [
+      {
+        event: "INSERT",
+        schema: "public",
+        table: "messages",
+        filter: `conversationId=eq.${conversationId}`,
+        onEvent: (payload) => {
+          const raw = payload.new as Record<string, unknown>;
+          if (!raw || typeof raw.id !== "string") return;
+
+          const incoming: MessageItem = {
+            id: raw.id,
+            conversationId: String(raw.conversationId ?? conversationId),
+            senderId: String(raw.senderId ?? ""),
+            receiverId: String(raw.receiverId ?? ""),
+            content: String(raw.content ?? ""),
+            audioUrl: typeof raw.audioUrl === "string" ? raw.audioUrl : null,
+            isRead: Boolean(raw.isRead),
+            createdAt: raw.createdAt ? new Date(String(raw.createdAt)) : new Date(),
+          };
+
+          const isFromOther = Boolean(activeUserId && incoming.senderId !== activeUserId);
+          if (isFromOther) {
+            incoming.isRead = true;
+            void markConversationMessagesRead(conversationId);
+          }
+
+          setMessages((prev) => {
+            if (prev.some((m) => m.id === incoming.id)) return prev;
+
+            if (activeUserId && incoming.senderId === activeUserId) {
+              const optIdx = prev.findIndex(
+                (m) =>
+                  m.id.startsWith("optimistic-") &&
+                  m.content === incoming.content &&
+                  Boolean(m.audioUrl) === Boolean(incoming.audioUrl)
+              );
+              if (optIdx !== -1) {
+                const next = [...prev];
+                next[optIdx] = incoming;
+                return next;
+              }
+            }
+
+            return [...prev, incoming];
+          });
+
+          latestTimestampRef.current = new Date(incoming.createdAt).toISOString();
+        },
+      },
+      {
+        event: "UPDATE",
+        schema: "public",
+        table: "messages",
+        filter: `conversationId=eq.${conversationId}`,
+        onEvent: (payload) => {
+          const raw = payload.new as Record<string, unknown>;
+          if (!raw || typeof raw.id !== "string") return;
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === raw.id
+                ? {
+                    ...m,
+                    isRead: Boolean(raw.isRead),
+                    content: typeof raw.content === "string" ? raw.content : m.content,
+                  }
+                : m
+            )
+          );
+        },
+      },
+    ],
+  });
+
   useEffect(() => {
     if (!isOpen || !conversationId) return;
 
     let mounted = true;
 
-    // Fetch full messages if not provided via props
-    if (initialMessages === undefined) {
-      getConversationMessages(conversationId)
-        .then((msgs) => {
-          if (mounted) {
-            setMessages(msgs);
-            setLoading(false);
-            if (msgs.length > 0) {
-              const last = msgs[msgs.length - 1];
-              latestTimestampRef.current = new Date(last.createdAt).toISOString();
-            }
-          }
-        })
-        .catch((err) => {
-          console.error("Error loading chat messages:", err);
-          if (mounted) setLoading(false);
-        });
-    }
-
-    // Fast incremental polling: only fetches new messages since latest timestamp
-    // and pauses automatically when the user is on another tab
-    const pollInterval = setInterval(async () => {
+    const catchUpMessages = async () => {
       if (typeof document !== "undefined" && document.hidden) return;
-
       try {
         const since = latestTimestampRef.current;
         if (since) {
@@ -241,15 +300,47 @@ export default function ChatModal({
           }
         }
       } catch (err) {
-        console.error("Polling error:", err);
+        console.error("Chat sync error:", err);
       }
-    }, 2500);
+    };
+
+    // Fetch full messages if not provided via props
+    if (initialMessages === undefined) {
+      getConversationMessages(conversationId)
+        .then((msgs) => {
+          if (mounted) {
+            setMessages(msgs);
+            setLoading(false);
+            if (msgs.length > 0) {
+              const last = msgs[msgs.length - 1];
+              latestTimestampRef.current = new Date(last.createdAt).toISOString();
+            }
+          }
+        })
+        .catch((err) => {
+          console.error("Error loading chat messages:", err);
+          if (mounted) setLoading(false);
+        });
+    }
+
+    const handleVisibility = () => {
+      if (!document.hidden) void catchUpMessages();
+    };
+    document.addEventListener("visibilitychange", handleVisibility);
+
+    // Fallback catch-up only if Realtime socket is not currently subscribed
+    const fallbackInterval = setInterval(() => {
+      if (realtimeStatus !== "SUBSCRIBED") {
+        void catchUpMessages();
+      }
+    }, 10000);
 
     return () => {
       mounted = false;
-      clearInterval(pollInterval);
+      document.removeEventListener("visibilitychange", handleVisibility);
+      clearInterval(fallbackInterval);
     };
-  }, [isOpen, conversationId, initialMessages]);
+  }, [isOpen, conversationId, initialMessages, realtimeStatus]);
 
   useEffect(() => {
     scrollToBottom();
@@ -285,9 +376,13 @@ export default function ChatModal({
       });
 
       if (res.success && res.message) {
-        setMessages((prev) =>
-          prev.map((m) => (m.id === tempId ? (res.message as MessageItem) : m))
-        );
+        const persisted = res.message as MessageItem;
+        setMessages((prev) => {
+          if (prev.some((m) => m.id === persisted.id)) {
+            return prev.filter((m) => m.id !== tempId);
+          }
+          return prev.map((m) => (m.id === tempId ? persisted : m));
+        });
         latestTimestampRef.current = new Date(res.message.createdAt).toISOString();
       } else {
         // Roll back on error
@@ -364,9 +459,13 @@ export default function ChatModal({
               audioUrl: base64Audio,
             });
             if (res.success && res.message) {
-              setMessages((prev) =>
-                prev.map((m) => (m.id === tempId ? (res.message as MessageItem) : m))
-              );
+              const persisted = res.message as MessageItem;
+              setMessages((prev) => {
+                if (prev.some((m) => m.id === persisted.id)) {
+                  return prev.filter((m) => m.id !== tempId);
+                }
+                return prev.map((m) => (m.id === tempId ? persisted : m));
+              });
               latestTimestampRef.current = new Date(res.message.createdAt).toISOString();
             }
           } finally {
@@ -433,8 +532,14 @@ export default function ChatModal({
                     </span>
                   )}
                 </div>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  {recipientRole === "WORKER" ? "Skilled Worker" : "Client / Recruiter"}
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                  <span>{recipientRole === "WORKER" ? "Skilled Worker" : "Client / Recruiter"}</span>
+                  {realtimeStatus === "SUBSCRIBED" && (
+                    <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                      Live
+                    </span>
+                  )}
                 </p>
               </div>
             </div>
@@ -694,7 +799,11 @@ export default function ChatModal({
                         isOptimistic ? (
                           <Clock className="w-3 h-3 text-slate-400 animate-pulse" />
                         ) : (
-                          <CheckCheck className="w-3 h-3 text-orange-500" />
+                          <CheckCheck
+                            className={`w-3 h-3 ${
+                              m.isRead ? "text-orange-500" : "text-slate-400"
+                            }`}
+                          />
                         )
                       )}
                     </div>

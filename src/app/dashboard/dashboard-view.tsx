@@ -76,6 +76,10 @@ import { getRemainingBoostInfo } from "@/lib/boost";
 import { getGoogleMapsDirectionsUrl } from "@/lib/geo";
 import { getApproximateBsDate } from "@/lib/nepali-date";
 import { SKILL_CATEGORIES } from "@/lib/constants";
+import {
+  usePostgresChanges,
+  useDebouncedRealtimeCallback,
+} from "@/lib/supabase/realtime";
 import { signOutUser } from "@/app/actions/auth";
 import { updateJobStatus, deleteJob, updateApplicationStatus, workerSafetyCheckIn } from "@/app/actions/job";
 import {
@@ -116,6 +120,8 @@ type JobApplicant = {
       hourlyRate: number | null;
       rating: number;
       reviewCount: number;
+      latitude?: number | null;
+      longitude?: number | null;
       address: string | null;
       profilePhotoUrl: string | null;
       cvUrl?: string | null;
@@ -657,6 +663,7 @@ export default function DashboardView({
   ]);
   const lastAutoRefreshAtRef = useRef(0);
   const showSettingsModalRef = useRef(showSettingsModal);
+  const [realtimeStatus, setRealtimeStatus] = useState<string>("CONNECTING");
   useEffect(() => {
     showSettingsModalRef.current = showSettingsModal;
   }, [showSettingsModal]);
@@ -675,7 +682,79 @@ export default function DashboardView({
     [router]
   );
 
-  // Automatic refetching when tab regains focus, new notifications arrive, or on periodic poll
+  const scheduleRealtimeRefresh = useDebouncedRealtimeCallback(() => {
+    triggerAutoRefresh(true);
+  }, 300);
+
+  usePostgresChanges({
+    channelName: `dashboard:${user.id}`,
+    enabled: Boolean(user.id),
+    onStatusChange: setRealtimeStatus,
+    bindings: [
+      {
+        event: "*",
+        schema: "public",
+        table: "jobs",
+        onEvent: scheduleRealtimeRefresh,
+      },
+      {
+        event: "*",
+        schema: "public",
+        table: "applications",
+        onEvent: scheduleRealtimeRefresh,
+      },
+      {
+        event: "*",
+        schema: "public",
+        table: "conversations",
+        onEvent: scheduleRealtimeRefresh,
+      },
+      {
+        event: "*",
+        schema: "public",
+        table: "messages",
+        filter: `receiverId=eq.${user.id}`,
+        onEvent: scheduleRealtimeRefresh,
+      },
+      {
+        event: "INSERT",
+        schema: "public",
+        table: "messages",
+        filter: `senderId=eq.${user.id}`,
+        onEvent: scheduleRealtimeRefresh,
+      },
+      {
+        event: "INSERT",
+        schema: "public",
+        table: "notifications",
+        filter: `userId=eq.${user.id}`,
+        onEvent: scheduleRealtimeRefresh,
+      },
+      {
+        event: "UPDATE",
+        schema: "public",
+        table: "worker_profiles",
+        filter: `userId=eq.${user.id}`,
+        onEvent: scheduleRealtimeRefresh,
+      },
+      {
+        event: "UPDATE",
+        schema: "public",
+        table: "recruiter_profiles",
+        filter: `userId=eq.${user.id}`,
+        onEvent: scheduleRealtimeRefresh,
+      },
+      {
+        event: "UPDATE",
+        schema: "public",
+        table: "transactions",
+        filter: `userId=eq.${user.id}`,
+        onEvent: scheduleRealtimeRefresh,
+      },
+    ],
+  });
+
+  // Automatic refetching when tab regains focus, new notifications arrive, or fallback poll when disconnected
   useEffect(() => {
     const handleVisibility = () => {
       if (!document.hidden) triggerAutoRefresh();
@@ -692,7 +771,9 @@ export default function DashboardView({
     window.addEventListener("kamghar:new-data", handleNewData);
 
     const interval = setInterval(() => {
-      triggerAutoRefresh();
+      if (realtimeStatus !== "SUBSCRIBED") {
+        triggerAutoRefresh();
+      }
     }, 30000);
 
     return () => {
@@ -701,7 +782,7 @@ export default function DashboardView({
       window.removeEventListener("kamghar:new-data", handleNewData);
       clearInterval(interval);
     };
-  }, [triggerAutoRefresh]);
+  }, [triggerAutoRefresh, realtimeStatus]);
 
   const [settingsSaving, setSettingsSaving] = useState(false);
   const [settingsError, setSettingsError] = useState<string | null>(null);
@@ -3010,9 +3091,17 @@ export default function DashboardView({
                                                     worker: {
                                                       id: app.worker.id,
                                                       name: workerName,
-                                                      phone: app.worker.phone,
-                                                      photoUrl: app.worker.workerProfile?.profilePhotoUrl,
-                                                      isVerified: app.worker.workerProfile?.kycStatus === "VERIFIED" || app.worker.phoneVerified,
+                                                       phone: app.worker.phone,
+                                                       photoUrl: app.worker.workerProfile?.profilePhotoUrl,
+                                                       coords:
+                                                         app.worker.workerProfile?.latitude != null &&
+                                                         app.worker.workerProfile?.longitude != null
+                                                           ? {
+                                                               lat: app.worker.workerProfile.latitude,
+                                                               lng: app.worker.workerProfile.longitude,
+                                                             }
+                                                           : null,
+                                                       isVerified: app.worker.workerProfile?.kycStatus === "VERIFIED" || app.worker.phoneVerified,
                                                       rating: app.worker.workerProfile?.rating,
                                                       completedJobs: (app.worker.workerProfile as any)?.completedJobs || 1,
                                                     },
@@ -4059,6 +4148,7 @@ export default function DashboardView({
           jobAddress={activeLiveRoute.jobAddress}
           jobCoords={activeLiveRoute.jobCoords}
           worker={activeLiveRoute.worker}
+          currentUserId={user.id}
           onOpenChat={activeLiveRoute.onOpenChat}
         />
       )}

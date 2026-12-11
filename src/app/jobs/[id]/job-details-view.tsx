@@ -37,6 +37,10 @@ import SafetyToolkitModal from "@/components/safety-toolkit-modal";
 import { getJobWhatsAppUrl } from "@/lib/whatsapp";
 import { getRemainingBoostInfo } from "@/lib/boost";
 import { getGoogleMapsDirectionsUrl } from "@/lib/geo";
+import {
+  usePostgresChanges,
+  useDebouncedRealtimeCallback,
+} from "@/lib/supabase/realtime";
 import dynamic from "next/dynamic";
 
 const MapPicker = dynamic(() => import("@/components/map-picker"), { ssr: false });
@@ -77,6 +81,7 @@ export default function JobDetailsView({
 
   const hasOpenModalRef = useRef(false);
   const lastRefreshAtRef = useRef(0);
+  const [realtimeStatus, setRealtimeStatus] = useState<string>("CONNECTING");
   useEffect(() => {
     hasOpenModalRef.current = Boolean(
       showApplyModal || showBoostModal || showDeleteModal || showSafetyModal
@@ -95,6 +100,39 @@ export default function JobDetailsView({
     [router]
   );
 
+  const scheduleRealtimeRefresh = useDebouncedRealtimeCallback(() => {
+    triggerRefresh(true);
+  }, 300);
+
+  usePostgresChanges({
+    channelName: `job-details:${job.id}`,
+    enabled: Boolean(job.id),
+    onStatusChange: setRealtimeStatus,
+    bindings: [
+      {
+        event: "*",
+        schema: "public",
+        table: "jobs",
+        filter: `id=eq.${job.id}`,
+        onEvent: scheduleRealtimeRefresh,
+      },
+      {
+        event: "*",
+        schema: "public",
+        table: "applications",
+        filter: `jobId=eq.${job.id}`,
+        onEvent: scheduleRealtimeRefresh,
+      },
+      {
+        event: "*",
+        schema: "public",
+        table: "reviews",
+        filter: `jobId=eq.${job.id}`,
+        onEvent: scheduleRealtimeRefresh,
+      },
+    ],
+  });
+
   useEffect(() => {
     const handleVisibility = () => {
       if (!document.hidden) triggerRefresh();
@@ -111,7 +149,9 @@ export default function JobDetailsView({
     window.addEventListener("kamghar:new-data", handleNewData);
 
     const interval = setInterval(() => {
-      triggerRefresh();
+      if (realtimeStatus !== "SUBSCRIBED") {
+        triggerRefresh();
+      }
     }, 30000);
 
     return () => {
@@ -120,7 +160,7 @@ export default function JobDetailsView({
       window.removeEventListener("kamghar:new-data", handleNewData);
       clearInterval(interval);
     };
-  }, [triggerRefresh]);
+  }, [triggerRefresh, realtimeStatus]);
 
   useEffect(() => {
     const timer = setTimeout(() => {

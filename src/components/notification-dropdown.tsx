@@ -23,6 +23,11 @@ import {
   type NotificationItem,
 } from "@/app/actions/notification";
 import { useLanguage } from "@/components/language-provider";
+import { createClient } from "@/lib/supabase/client";
+import {
+  usePostgresChanges,
+  useDebouncedRealtimeCallback,
+} from "@/lib/supabase/realtime";
 
 interface NotificationDropdownProps {
   onOpenChat?: (chatData: {
@@ -42,6 +47,8 @@ export default function NotificationDropdown({ onOpenChat, onNewData }: Notifica
   const [unreadCount, setUnreadCount] = useState(0);
   const [loading, setLoading] = useState(false);
   const [activeTab, setActiveTab] = useState<"ALL" | "MESSAGES" | "JOBS">("ALL");
+  const [currentUserId, setCurrentUserId] = useState<string>("");
+  const [realtimeStatus, setRealtimeStatus] = useState<string>("CONNECTING");
   const dropdownRef = useRef<HTMLDivElement | null>(null);
   const knownNotifIdsRef = useRef<Set<string> | null>(null);
   const onNewDataRef = useRef(onNewData);
@@ -86,10 +93,67 @@ export default function NotificationDropdown({ onOpenChat, onNewData }: Notifica
   };
 
   useEffect(() => {
+    const supabase = createClient();
+    supabase.auth.getUser().then(({ data }) => {
+      setCurrentUserId(data.user?.id ?? "");
+    });
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      setCurrentUserId(session?.user?.id ?? "");
+    });
+    return () => {
+      subscription.unsubscribe();
+    };
+  }, []);
+
+  const scheduleRealtimeNotifSync = useDebouncedRealtimeCallback(() => {
+    void fetchNotifs(true);
+  }, 250);
+
+  usePostgresChanges({
+    channelName: `notifications:${currentUserId || "anon"}`,
+    enabled: Boolean(currentUserId),
+    onStatusChange: setRealtimeStatus,
+    bindings: [
+      {
+        event: "*",
+        schema: "public",
+        table: "notifications",
+        filter: `userId=eq.${currentUserId}`,
+        onEvent: scheduleRealtimeNotifSync,
+      },
+      {
+        event: "*",
+        schema: "public",
+        table: "messages",
+        filter: `receiverId=eq.${currentUserId}`,
+        onEvent: scheduleRealtimeNotifSync,
+      },
+      {
+        event: "*",
+        schema: "public",
+        table: "applications",
+        onEvent: scheduleRealtimeNotifSync,
+      },
+      {
+        event: "INSERT",
+        schema: "public",
+        table: "jobs",
+        onEvent: scheduleRealtimeNotifSync,
+      },
+    ],
+  });
+
+  useEffect(() => {
     const initialTimer = setTimeout(() => {
       fetchNotifs(true);
     }, 0);
-    const interval = setInterval(() => fetchNotifs(), 15000);
+    const interval = setInterval(() => {
+      if (realtimeStatus !== "SUBSCRIBED") {
+        fetchNotifs();
+      }
+    }, 30000);
 
     const handleVisibility = () => {
       if (!document.hidden) {
@@ -108,7 +172,7 @@ export default function NotificationDropdown({ onOpenChat, onNewData }: Notifica
       document.removeEventListener("visibilitychange", handleVisibility);
       window.removeEventListener("focus", handleFocus);
     };
-  }, []);
+  }, [realtimeStatus]);
 
   // Close on outside click
   useEffect(() => {

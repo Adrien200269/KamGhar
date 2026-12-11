@@ -66,6 +66,10 @@ import type { AdminAdItem } from "@/app/actions/ads";
 import AdminFeedbackPanel from "@/components/admin-feedback-panel";
 import type { AdminFeedbackItem } from "@/app/actions/feedback";
 import {
+  usePostgresChanges,
+  useDebouncedRealtimeCallback,
+} from "@/lib/supabase/realtime";
+import {
   updateUserRoleByAdmin,
   toggleUserPhoneVerifiedByAdmin,
   deleteUserByAdmin,
@@ -672,6 +676,8 @@ export default function AdminView({
     previewDocUrl,
   ]);
 
+  const [realtimeStatus, setRealtimeStatus] = useState<string>("CONNECTING");
+
   const triggerAdminRefresh = useCallback(
     (force = false) => {
       if (typeof document !== "undefined" && document.hidden) return;
@@ -686,6 +692,27 @@ export default function AdminView({
     [router]
   );
 
+  const scheduleRealtimeAdminRefresh = useDebouncedRealtimeCallback(() => {
+    triggerAdminRefresh(true);
+  }, 400);
+
+  usePostgresChanges({
+    channelName: "admin-console",
+    enabled: true,
+    onStatusChange: setRealtimeStatus,
+    bindings: [
+      { event: "*", schema: "public", table: "users", onEvent: scheduleRealtimeAdminRefresh },
+      { event: "*", schema: "public", table: "jobs", onEvent: scheduleRealtimeAdminRefresh },
+      { event: "*", schema: "public", table: "applications", onEvent: scheduleRealtimeAdminRefresh },
+      { event: "*", schema: "public", table: "worker_profiles", onEvent: scheduleRealtimeAdminRefresh },
+      { event: "*", schema: "public", table: "recruiter_profiles", onEvent: scheduleRealtimeAdminRefresh },
+      { event: "*", schema: "public", table: "transactions", onEvent: scheduleRealtimeAdminRefresh },
+      { event: "*", schema: "public", table: "reviews", onEvent: scheduleRealtimeAdminRefresh },
+      { event: "*", schema: "public", table: "advertisements", onEvent: scheduleRealtimeAdminRefresh },
+      { event: "*", schema: "public", table: "feedbacks", onEvent: scheduleRealtimeAdminRefresh },
+    ],
+  });
+
   useEffect(() => {
     const handleVisibility = () => {
       if (!document.hidden) triggerAdminRefresh();
@@ -698,7 +725,9 @@ export default function AdminView({
     window.addEventListener("focus", handleFocus);
 
     const interval = setInterval(() => {
-      triggerAdminRefresh();
+      if (realtimeStatus !== "SUBSCRIBED") {
+        triggerAdminRefresh();
+      }
     }, 30000);
 
     return () => {
@@ -706,7 +735,7 @@ export default function AdminView({
       window.removeEventListener("focus", handleFocus);
       clearInterval(interval);
     };
-  }, [triggerAdminRefresh]);
+  }, [triggerAdminRefresh, realtimeStatus]);
 
   const filteredTransactions = useMemo(() => {
     return initialTransactions.filter((tx) => {

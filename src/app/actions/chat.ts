@@ -232,6 +232,29 @@ export async function getConversationMessages(
   return orderedMessages;
 }
 
+/* ── Mark received messages in a conversation as read ──────────── */
+export async function markConversationMessagesRead(conversationId: string) {
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) return { success: false };
+
+  try {
+    await prisma.message.updateMany({
+      where: {
+        conversationId,
+        receiverId: user.id,
+        isRead: false,
+      },
+      data: { isRead: true },
+    });
+    return { success: true };
+  } catch {
+    return { success: false };
+  }
+}
+
 /* ── Send a message (text and/or audio voice note) ─────────────── */
 export async function sendMessage(data: {
   conversationId: string;

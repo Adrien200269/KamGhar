@@ -553,6 +553,8 @@ const userWithProfileInclude = {
                   hourlyRate: true,
                   rating: true,
                   reviewCount: true,
+                  latitude: true,
+                  longitude: true,
                   address: true,
                   profilePhotoUrl: true,
                   cvUrl: true,
@@ -881,6 +883,51 @@ export async function toggleWorkerAvailability(): Promise<ProfileActionResult & 
     return { success: true, isAvailableNow: updated.isAvailableNow };
   } catch (err) {
     const msg = err instanceof Error ? err.message : "Failed to toggle status.";
+    return { success: false, error: msg };
+  }
+}
+
+const LiveLocationInputSchema = z.object({
+  latitude: z.number().finite().min(-90).max(90),
+  longitude: z.number().finite().min(-180).max(180),
+});
+
+/* ── Update Worker Live GPS Coordinates (Broadcast via Postgres Changes) ── */
+export async function updateWorkerLiveLocation(coords: {
+  latitude: number;
+  longitude: number;
+}): Promise<ProfileActionResult> {
+  const parsed = LiveLocationInputSchema.safeParse(coords);
+  if (!parsed.success) {
+    return { success: false, error: "Invalid GPS coordinates." };
+  }
+
+  const supabase = await createClient();
+  const {
+    data: { user },
+    error: authErr,
+  } = await supabase.auth.getUser();
+  if (authErr || !user) return { success: false, error: "Not authenticated" };
+
+  try {
+    const existing = await prisma.workerProfile.findUnique({
+      where: { userId: user.id },
+      select: { id: true },
+    });
+    if (!existing) {
+      return { success: false, error: "Worker profile not found." };
+    }
+
+    await prisma.workerProfile.update({
+      where: { userId: user.id },
+      data: {
+        latitude: parsed.data.latitude,
+        longitude: parsed.data.longitude,
+      },
+    });
+    return { success: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "Failed to update live location.";
     return { success: false, error: msg };
   }
 }
