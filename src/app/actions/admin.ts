@@ -1,7 +1,8 @@
 "use server";
 
+import { cache } from "react";
 import { revalidatePath } from "next/cache";
-import { createClient } from "@/lib/supabase/server";
+import { getFastAuthUser } from "@/lib/auth-server";
 import { prisma } from "@/lib/prisma";
 import { UserRole, JobStatus, UrgencyLevel, KycStatus, PaymentStatus, TransactionType, PaymentGateway } from "@prisma/client";
 import { createNotification } from "@/lib/notifications-internal";
@@ -12,11 +13,10 @@ export type AdminActionResult<T = unknown> = {
   data?: T;
 };
 
-/* ── Auth helper: verify caller has ADMIN role ──────────────────────── */
-export async function getAdminCaller() {
-  const supabase = await createClient();
-  const { data: { user: authUser }, error } = await supabase.auth.getUser();
-  if (error || !authUser) return null;
+/* ── Auth helper: verify caller has ADMIN role (deduplicated per request) ── */
+const getAdminCallerCached = cache(async () => {
+  const authUser = await getFastAuthUser();
+  if (!authUser) return null;
 
   const dbUser = await prisma.user.findUnique({
     where: { id: authUser.id },
@@ -31,16 +31,17 @@ export async function getAdminCaller() {
 
   if (!dbUser) return null;
 
+  const meta = authUser.user_metadata || {};
   const metaPhoto =
-    authUser.user_metadata?.avatar_url ||
-    authUser.user_metadata?.picture ||
-    authUser.user_metadata?.photo_url ||
-    authUser.user_metadata?.avatarUrl ||
+    (typeof meta.avatar_url === "string" ? meta.avatar_url : null) ||
+    (typeof meta.picture === "string" ? meta.picture : null) ||
+    (typeof meta.photo_url === "string" ? meta.photo_url : null) ||
+    (typeof meta.avatarUrl === "string" ? meta.avatarUrl : null) ||
     null;
   const metaName =
-    authUser.user_metadata?.name ||
-    authUser.user_metadata?.full_name ||
-    authUser.user_metadata?.user_name ||
+    (typeof meta.name === "string" ? meta.name : null) ||
+    (typeof meta.full_name === "string" ? meta.full_name : null) ||
+    (typeof meta.user_name === "string" ? meta.user_name : null) ||
     null;
 
   const profilePhotoUrl =
@@ -60,13 +61,16 @@ export async function getAdminCaller() {
     name,
     profilePhotoUrl,
   };
+});
+
+export async function getAdminCaller() {
+  return getAdminCallerCached();
 }
 
 /* ── Allow authorized operator / initial dev setup to claim ADMIN role ── */
 export async function claimAdminRole(): Promise<AdminActionResult<{ role: UserRole }>> {
-  const supabase = await createClient();
-  const { data: { user: authUser }, error } = await supabase.auth.getUser();
-  if (error || !authUser) {
+  const authUser = await getFastAuthUser();
+  if (!authUser) {
     return { success: false, error: "Please log in first to claim admin role." };
   }
 

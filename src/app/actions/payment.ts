@@ -1,7 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { createClient } from "@/lib/supabase/server";
+import { getFastAuthUser, getFastAuthUserId } from "@/lib/auth-server";
 import { prisma } from "@/lib/prisma";
 import { PaymentGateway, PaymentStatus, TransactionType } from "@prisma/client";
 import { BOOST_PACKAGES, FEATURE_PACKAGES } from "@/lib/constants";
@@ -33,9 +33,7 @@ export async function initiateBoostPayment(input: {
   days: number;
   gateway: "ESEWA" | "KHALTI";
 }): Promise<PaymentResult> {
-  const supabase = await createClient();
-  const { data: { user } } = await supabase.auth.getUser();
-
+  const user = await getFastAuthUser();
   if (!user) {
     return { success: false, error: "Please log in to boost this job." };
   }
@@ -94,7 +92,11 @@ export async function initiateBoostPayment(input: {
           purchaseOrderId: transaction.id,
           purchaseOrderName: `KamGhar Boost: ${job.title}`,
           customerInfo: {
-            name: user.user_metadata?.full_name || user.email || "KamGhar User",
+            name:
+              (typeof user.user_metadata?.full_name === "string" &&
+                user.user_metadata.full_name) ||
+              user.email ||
+              "KamGhar User",
             email: user.email,
           },
         });
@@ -176,9 +178,7 @@ export async function initiateFeaturePayment(input: {
   days: number;
   gateway: "ESEWA" | "KHALTI";
 }): Promise<PaymentResult> {
-  const supabase = await createClient();
-  const { data: { user } } = await supabase.auth.getUser();
-
+  const user = await getFastAuthUser();
   if (!user) {
     return { success: false, error: "Please log in to feature your profile." };
   }
@@ -232,7 +232,12 @@ export async function initiateFeaturePayment(input: {
           purchaseOrderId: transaction.id,
           purchaseOrderName: `KamGhar Featured: ${worker.name}`,
           customerInfo: {
-            name: worker.name || user.user_metadata?.full_name || user.email || "KamGhar Worker",
+            name:
+              worker.name ||
+              (typeof user.user_metadata?.full_name === "string" &&
+                user.user_metadata.full_name) ||
+              user.email ||
+              "KamGhar Worker",
             email: user.email,
           },
         });
@@ -325,12 +330,11 @@ export async function verifyAndCompletePayment(input: {
     gatewayRef?: string;
   };
 }> {
-  const supabase = await createClient();
-  const { data: { user } } = await supabase.auth.getUser();
-
-  if (!user) {
+  const userId = await getFastAuthUserId();
+  if (!userId) {
     return { success: false, error: "Authentication required." };
   }
+  const user = { id: userId };
 
   try {
     const transaction = await prisma.transaction.findUnique({
@@ -607,9 +611,9 @@ export async function verifyAndCompletePayment(input: {
 
 /* ── Mark Canceled/Failed Pending Transaction as FAILED ────── */
 export async function markPaymentFailed(transactionId: string): Promise<{ success: boolean }> {
-  const supabase = await createClient();
-  const { data: { user } } = await supabase.auth.getUser();
-  if (!user) return { success: false };
+  const userId = await getFastAuthUserId();
+  if (!userId) return { success: false };
+  const user = { id: userId };
 
   try {
     await prisma.transaction.updateMany({

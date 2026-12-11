@@ -56,14 +56,15 @@ export default function AppHeader({
   useEffect(() => {
     const supabase = createClient();
 
-    supabase.auth.getUser().then(({ data }) => {
-      setIsLoggedIn(!!data.user);
-      if (data.user) {
-        setCurrentUserId(data.user.id);
-        setUserEmail(data.user.email || "");
+    supabase.auth.getSession().then(({ data }) => {
+      const user = data.session?.user;
+      setIsLoggedIn(!!user);
+      if (user) {
+        setCurrentUserId(user.id);
+        setUserEmail(user.email || "");
         setCurrentUserRole(
-          typeof data.user.user_metadata?.role === "string"
-            ? data.user.user_metadata.role.toUpperCase()
+          typeof user.user_metadata?.role === "string"
+            ? user.user_metadata.role.toUpperCase()
             : undefined
         );
       }

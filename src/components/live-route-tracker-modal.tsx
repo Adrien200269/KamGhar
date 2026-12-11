@@ -83,8 +83,8 @@ export default function LiveRouteTrackerModal({
     if (currentUserId) return;
     let active = true;
     const supabase = createClient();
-    supabase.auth.getUser().then(({ data }) => {
-      if (active && data.user?.id) setFetchedUserId(data.user.id);
+    supabase.auth.getSession().then(({ data }) => {
+      if (active && data.session?.user?.id) setFetchedUserId(data.session.user.id);
     });
     return () => {
       active = false;

@@ -1,18 +1,15 @@
 import { Suspense } from "react";
 import { redirect } from "next/navigation";
-import { createClient } from "@/lib/supabase/server";
+import { getFastAuthUserId } from "@/lib/auth-server";
 import HomeView from "@/components/home-view";
 import { getActiveAds } from "@/app/actions/ads";
 
 export const dynamic = "force-dynamic";
 
 export default async function Home() {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const userId = await getFastAuthUserId();
 
-  if (user) {
+  if (userId) {
     redirect("/dashboard");
   }
 

@@ -227,10 +227,11 @@ export default function HomeView({ ads = [] }: { ads?: PublicAdItem[] }) {
 
   useEffect(() => {
     const supabase = createClient();
-    supabase.auth.getUser().then(({ data }) => {
-      if (data.user) {
+    supabase.auth.getSession().then(({ data }) => {
+      const user = data.session?.user;
+      if (user) {
         setIsLoggedIn(true);
-        setCurrentUserId(data.user.id);
+        setCurrentUserId(user.id);
       }
     });
   }, []);

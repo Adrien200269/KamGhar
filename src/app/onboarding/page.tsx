@@ -1,5 +1,5 @@
 import { redirect } from "next/navigation";
-import { createClient } from "@/lib/supabase/server";
+import { getFastAuthUser } from "@/lib/auth-server";
 import { prisma } from "@/lib/prisma";
 import WorkerOnboarding from "./worker-onboarding";
 import RecruiterOnboarding from "./recruiter-onboarding";
@@ -10,8 +10,7 @@ export const metadata = {
 };
 
 export default async function OnboardingPage() {
-  const supabase = await createClient();
-  const { data: { user } } = await supabase.auth.getUser();
+  const user = await getFastAuthUser();
 
   if (!user) redirect("/login");
 
@@ -25,11 +24,12 @@ export default async function OnboardingPage() {
 
   if (!dbUser) redirect("/login");
 
+  const metaName = typeof user.user_metadata?.name === "string" ? user.user_metadata.name : null;
   const name =
     (dbUser.role === "WORKER"
       ? dbUser.workerProfile?.name
       : dbUser.recruiterProfile?.name) ||
-    user.user_metadata?.name ||
+    metaName ||
     user.email?.split("@")[0] ||
     "Friend";
 

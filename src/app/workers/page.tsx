@@ -1,5 +1,6 @@
 import { Suspense } from "react";
-import { getPublicWorkers, getCurrentUserProfile } from "@/app/actions/profile";
+import { getPublicWorkers } from "@/app/actions/profile";
+import { getLayoutUser } from "@/lib/auth-server";
 import WorkersFeed from "./workers-feed";
 import JobsLayout from "@/app/jobs/jobs-layout";
 import LoadingAnimation from "@/components/loading-animation";
@@ -19,28 +20,14 @@ export default async function WorkersPage({
   const initialDistrict = params?.district?.trim() || "";
   const initialSkill = params?.skill?.trim() || "";
 
-  const [dbUser, initialWorkers] = await Promise.all([
-    getCurrentUserProfile(),
+  const [layoutUser, initialWorkers] = await Promise.all([
+    getLayoutUser(),
     getPublicWorkers({
       ...(initialSearch ? { search: initialSearch } : {}),
       ...(initialDistrict && initialDistrict !== "ALL" ? { district: initialDistrict } : {}),
       ...(initialSkill && initialSkill !== "ALL" ? { skill: initialSkill } : {}),
     }),
   ]);
-
-  const profile = dbUser?.role === "WORKER"
-    ? dbUser.workerProfile
-    : dbUser?.recruiterProfile;
-
-  const layoutUser = dbUser
-    ? {
-        id: dbUser.id,
-        email: dbUser.email,
-        role: dbUser.role,
-        name: profile?.name ?? null,
-        photoUrl: profile?.profilePhotoUrl ?? null,
-      }
-    : null;
 
   return (
     <JobsLayout user={layoutUser} breadcrumb="Worker Directory">
@@ -55,7 +42,7 @@ export default async function WorkersPage({
           <WorkersFeed
             initialWorkers={initialWorkers as any}
             initialSearch={initialSearch}
-            currentUserRole={dbUser?.role ?? null}
+            currentUserRole={layoutUser?.role ?? null}
           />
         </Suspense>
       </div>

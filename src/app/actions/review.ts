@@ -1,7 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { createClient } from "@/lib/supabase/server";
+import { getFastAuthUserId } from "@/lib/auth-server";
 import { prisma } from "@/lib/prisma";
 import { CreateReviewSchema } from "@/lib/validations";
 
@@ -32,9 +32,8 @@ export async function submitReview(input: {
     };
   }
 
-  const supabase = await createClient();
-  const { data: { user }, error: authError } = await supabase.auth.getUser();
-  if (authError || !user) {
+  const userId = await getFastAuthUserId();
+  if (!userId) {
     return { success: false, error: "Please log in to submit a review." };
   }
 
@@ -59,7 +58,7 @@ export async function submitReview(input: {
       return { success: false, error: "Job listing not found." };
     }
 
-    if (job.recruiterId !== user.id) {
+    if (job.recruiterId !== userId) {
       return { success: false, error: "Only the recruiter who posted this job can submit a review." };
     }
 
@@ -107,7 +106,7 @@ export async function submitReview(input: {
       const existingReview = await db.review.findFirst({
         where: {
           jobId,
-          authorId: user.id,
+          authorId: userId,
           targetUserId,
         },
       });
@@ -123,7 +122,7 @@ export async function submitReview(input: {
         : await db.review.create({
             data: {
               jobId,
-              authorId: user.id,
+              authorId: userId,
               targetUserId,
               rating,
               comment: comment?.trim() || null,

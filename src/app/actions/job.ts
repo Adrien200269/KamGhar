@@ -1,8 +1,10 @@
 "use server";
 
+import { cache } from "react";
+import { after } from "next/server";
 import { Prisma } from "@prisma/client";
 import { revalidatePath } from "next/cache";
-import { createClient } from "@/lib/supabase/server";
+import { getFastAuthUser, getFastAuthUserId } from "@/lib/auth-server";
 import { prisma } from "@/lib/prisma";
 import { CreateJobSchema, JobStatusSchema, CreateApplicationSchema } from "@/lib/validations";
 import { sendHiredEmail } from "@/lib/email";
@@ -81,19 +83,14 @@ export type PostJobEligibility = {
 
 /* ── Check whether the current user can open Post Job modal ─── */
 export async function getPostJobEligibility(): Promise<PostJobEligibility> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-    error,
-  } = await supabase.auth.getUser();
-
-  if (error || !user) {
+  const userId = await getFastAuthUserId();
+  if (!userId) {
     return { status: "UNAUTHENTICATED", defaultDistrict: "Kathmandu" };
   }
 
   try {
     const dbUser = await prisma.user.findUnique({
-      where: { id: user.id },
+      where: { id: userId },
       select: {
         role: true,
         recruiterProfile: { select: { address: true } },
@@ -123,9 +120,8 @@ export async function createJob(rawInput: unknown): Promise<JobActionResult> {
     };
   }
 
-  const supabase = await createClient();
-  const { data: { user }, error: authError } = await supabase.auth.getUser();
-  if (authError || !user) {
+  const user = await getFastAuthUser();
+  if (!user) {
     return { success: false, error: "Please log in to post a job." };
   }
 
@@ -146,7 +142,7 @@ export async function createJob(rawInput: unknown): Promise<JobActionResult> {
     }
 
     if (!dbUser) {
-      const name = user.user_metadata?.name || user.email?.split("@")[0] || "Recruiter";
+      const name = (typeof user.user_metadata?.name === "string" ? user.user_metadata.name : null) || user.email?.split("@")[0] || "Recruiter";
       dbUser = await prisma.user.create({
         data: {
           id: user.id,
@@ -159,7 +155,7 @@ export async function createJob(rawInput: unknown): Promise<JobActionResult> {
         include: { recruiterProfile: true },
       });
     } else if (!dbUser.recruiterProfile) {
-      const name = user.user_metadata?.name || user.email?.split("@")[0] || "Recruiter";
+      const name = (typeof user.user_metadata?.name === "string" ? user.user_metadata.name : null) || user.email?.split("@")[0] || "Recruiter";
       await prisma.recruiterProfile.create({
         data: {
           userId: user.id,
@@ -221,9 +217,9 @@ export async function updateJobStatus(
     return { success: false, error: "Invalid status" };
   }
 
-  const supabase = await createClient();
-  const { data: { user } } = await supabase.auth.getUser();
-  if (!user) return { success: false, error: "Unauthorized" };
+  const userId = await getFastAuthUserId();
+  if (!userId) return { success: false, error: "Unauthorized" };
+  const user = { id: userId };
 
   try {
     const job = await prisma.job.findUnique({ where: { id: jobId } });
@@ -265,15 +261,11 @@ export async function updateJobStatus(
 
 /* ── Delete a Job ─────────────────────────────────────────── */
 export async function deleteJob(jobId: string): Promise<JobActionResult> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-    error: authError,
-  } = await supabase.auth.getUser();
-
-  if (authError || !user) {
+  const userId = await getFastAuthUserId();
+  if (!userId) {
     return { success: false, error: "Unauthorized: Please log in to delete this job." };
   }
+  const user = { id: userId };
 
   try {
     const job = await prisma.job.findUnique({
@@ -370,26 +362,45 @@ export async function updateApplicationStatus(
   applicationId: string,
   status: "ACCEPTED" | "DECLINED"
 ): Promise<JobActionResult> {
-  const supabase = await createClient();
-  const { data: { user } } = await supabase.auth.getUser();
-  if (!user) return { success: false, error: "Unauthorized" };
+  const userId = await getFastAuthUserId();
+  if (!userId) return { success: false, error: "Unauthorized" };
+  const user = { id: userId };
 
   try {
     const application = await prisma.application.findUnique({
       where: { id: applicationId },
-      include: {
+      select: {
+        id: true,
+        jobId: true,
+        workerId: true,
+        status: true,
+        proposedRate: true,
         job: {
-          include: {
+          select: {
+            id: true,
+            title: true,
+            category: true,
+            address: true,
+            budget: true,
+            status: true,
+            recruiterId: true,
             recruiter: {
-              include: {
-                recruiterProfile: true,
+              select: {
+                email: true,
+                phone: true,
+                recruiterProfile: {
+                  select: { name: true, businessName: true },
+                },
               },
             },
           },
         },
         worker: {
-          include: {
-            workerProfile: true,
+          select: {
+            email: true,
+            workerProfile: {
+              select: { name: true },
+            },
           },
         },
       },
@@ -440,60 +451,56 @@ export async function updateApplicationStatus(
     });
 
     if (status === "ACCEPTED") {
-
-      // Auto-dispatch hire notification email to worker's Gmail
-      try {
-        await sendHiredEmail({
-          workerEmail: application.worker.email,
-          workerName:
-            application.worker.workerProfile?.name ||
-            application.worker.email.split("@")[0],
-          jobTitle: application.job.title,
-          category: application.job.category,
-          location: application.job.address,
-          budgetOrRate: application.proposedRate ?? application.job.budget,
-          recruiterName:
-            application.job.recruiter.recruiterProfile?.name ||
-            application.job.recruiter.email.split("@")[0],
-          recruiterBusiness:
-            application.job.recruiter.recruiterProfile?.businessName,
-          recruiterEmail: application.job.recruiter.email,
-          recruiterPhone: application.job.recruiter.phone,
-        });
-      } catch (mailError) {
-        console.error("Non-blocking error dispatching hire email:", mailError);
-      }
-
-      // In-app Notification for worker (awaited for serverless reliability)
-      await prisma.notification
-        .create({
-          data: {
-            userId: application.workerId,
-            type: "APPLICATION_STATUS",
-            title: "Application Accepted! 🎉",
-            titleNe: "आवेदन स्वीकृत भयो! 🎉",
-            message: `Your application for "${application.job.title}" has been accepted! You can now coordinate directly.`,
-            messageNe: `"${application.job.title}" को लागि तपाईंको आवेदन स्वीकृत भयो! अब प्रत्यक्ष कुरा गर्न सक्नुहुन्छ।`,
-            link: "/dashboard",
-            isRead: false,
-          },
-        })
-        .catch(() => {});
+      after(async () => {
+        await Promise.allSettled([
+          sendHiredEmail({
+            workerEmail: application.worker.email,
+            workerName:
+              application.worker.workerProfile?.name ||
+              application.worker.email.split("@")[0],
+            jobTitle: application.job.title,
+            category: application.job.category,
+            location: application.job.address,
+            budgetOrRate: application.proposedRate ?? application.job.budget,
+            recruiterName:
+              application.job.recruiter.recruiterProfile?.name ||
+              application.job.recruiter.email.split("@")[0],
+            recruiterBusiness:
+              application.job.recruiter.recruiterProfile?.businessName,
+            recruiterEmail: application.job.recruiter.email,
+            recruiterPhone: application.job.recruiter.phone,
+          }),
+          prisma.notification.create({
+            data: {
+              userId: application.workerId,
+              type: "APPLICATION_STATUS",
+              title: "Application Accepted! 🎉",
+              titleNe: "आवेदन स्वीकृत भयो! 🎉",
+              message: `Your application for "${application.job.title}" has been accepted! You can now coordinate directly.`,
+              messageNe: `"${application.job.title}" को लागि तपाईंको आवेदन स्वीकृत भयो! अब प्रत्यक्ष कुरा गर्न सक्नुहुन्छ।`,
+              link: "/dashboard",
+              isRead: false,
+            },
+          }),
+        ]);
+      });
     } else if (status === "DECLINED") {
-      await prisma.notification
-        .create({
-          data: {
-            userId: application.workerId,
-            type: "APPLICATION_STATUS",
-            title: "Application Update",
-            titleNe: "आवेदन जानकारी",
-            message: `Your application status for "${application.job.title}" was updated to declined.`,
-            messageNe: `"${application.job.title}" को लागि तपाईंको आवेदन अस्वीकृत भयो।`,
-            link: "/dashboard",
-            isRead: false,
-          },
-        })
-        .catch(() => {});
+      after(async () => {
+        await prisma.notification
+          .create({
+            data: {
+              userId: application.workerId,
+              type: "APPLICATION_STATUS",
+              title: "Application Update",
+              titleNe: "आवेदन जानकारी",
+              message: `Your application status for "${application.job.title}" was updated to declined.`,
+              messageNe: `"${application.job.title}" को लागि तपाईंको आवेदन अस्वीकृत भयो।`,
+              link: "/dashboard",
+              isRead: false,
+            },
+          })
+          .catch(() => {});
+      });
     }
 
     revalidatePath("/dashboard");
@@ -550,13 +557,14 @@ export async function getJobs(filters?: {
     orderBy = { budget: "asc" };
   }
 
-  const supabase = await createClient();
-  const { data: { user } } = await supabase.auth.getUser();
+  const userId = await getFastAuthUserId();
+  const user = userId ? { id: userId } : null;
 
   try {
     const jobs = await prisma.job.findMany({
       where,
       orderBy,
+      take: 100,
       include: {
         recruiter: {
           select: {
@@ -625,10 +633,8 @@ export async function applyToJob(input: {
     };
   }
 
-  const supabase = await createClient();
-  const { data: { user }, error: authError } = await supabase.auth.getUser();
-
-  if (authError || !user) {
+  const user = await getFastAuthUser();
+  if (!user) {
     return { success: false, error: "Please log in to apply for this job." };
   }
 
@@ -680,7 +686,7 @@ export async function applyToJob(input: {
 
     let activeUser = dbUser;
     if (!activeUser) {
-      const name = user.user_metadata?.name || user.email?.split("@")[0] || "Worker";
+      const name = (typeof user.user_metadata?.name === "string" ? user.user_metadata.name : null) || user.email?.split("@")[0] || "Worker";
       activeUser = await prisma.user.create({
         data: {
           id: user.id,
@@ -705,21 +711,22 @@ export async function applyToJob(input: {
       },
     });
 
-    // Notify recruiter of new applicant (awaited for serverless reliability)
-    await prisma.notification
-      .create({
-        data: {
-          userId: job.recruiterId,
-          type: "JOB_APPLICATION",
-          title: "New Job Applicant! 💼",
-          titleNe: "नयाँ कामदारको आवेदन! 💼",
-          message: `${activeUser?.workerProfile?.name || "A worker"} applied for your job with proposed rate Rs. ${proposedRate || "Negotiable"}.`,
-          messageNe: `${activeUser?.workerProfile?.name || "कामदार"} ले तपाईंको कामको लागि रु. ${proposedRate || "सहमति अनुसार"} मा आवेदन दिनुभयो।`,
-          link: "/dashboard",
-          isRead: false,
-        },
-      })
-      .catch(() => {});
+    after(async () => {
+      await prisma.notification
+        .create({
+          data: {
+            userId: job.recruiterId,
+            type: "JOB_APPLICATION",
+            title: "New Job Applicant! 💼",
+            titleNe: "नयाँ कामदारको आवेदन! 💼",
+            message: `${activeUser?.workerProfile?.name || "A worker"} applied for your job with proposed rate Rs. ${proposedRate || "Negotiable"}.`,
+            messageNe: `${activeUser?.workerProfile?.name || "कामदार"} ले तपाईंको कामको लागि रु. ${proposedRate || "सहमति अनुसार"} मा आवेदन दिनुभयो।`,
+            link: "/dashboard",
+            isRead: false,
+          },
+        })
+        .catch(() => {});
+    });
 
     revalidatePath("/jobs");
     revalidatePath("/dashboard");
@@ -734,13 +741,12 @@ export async function applyToJob(input: {
 
 /* ── Get Applied Job IDs for Current User ──────────────────── */
 export async function getAppliedJobIds(): Promise<string[]> {
-  const supabase = await createClient();
-  const { data: { user } } = await supabase.auth.getUser();
-  if (!user) return [];
+  const userId = await getFastAuthUserId();
+  if (!userId) return [];
 
   try {
     const applications = await prisma.application.findMany({
-      where: { workerId: user.id },
+      where: { workerId: userId },
       select: { jobId: true },
     });
     return applications.map((a) => a.jobId);
@@ -837,10 +843,10 @@ export async function getRealFieldLogs(): Promise<FieldLogItem[]> {
 }
 
 /* ── Fetch Single Job by ID (for /jobs/[id]) ─────────────────── */
-export async function getJobById(jobId: string) {
+const getJobByIdCached = cache(async (jobId: string) => {
   try {
-    const supabase = await createClient();
-    const { data: { user } } = await supabase.auth.getUser();
+    const userId = await getFastAuthUserId();
+    const user = userId ? { id: userId } : null;
 
     const job = await prisma.job.findUnique({
       where: { id: jobId },
@@ -973,6 +979,10 @@ export async function getJobById(jobId: string) {
     console.error("Error fetching job by ID:", err);
     return null;
   }
+});
+
+export async function getJobById(jobId: string) {
+  return getJobByIdCached(jobId);
 }
 
 /* ── Direct Hire Request from Worker Profile ───────────────── */
@@ -986,9 +996,7 @@ export async function requestDirectHire(input: {
   address?: string;
   scheduledTime?: string;
 }): Promise<JobActionResult> {
-  const supabase = await createClient();
-  const { data: { user } } = await supabase.auth.getUser();
-
+  const user = await getFastAuthUser();
   if (!user) {
     return { success: false, error: "Please log in to hire this worker." };
   }
@@ -1058,7 +1066,7 @@ export async function requestDirectHire(input: {
             role: "RECRUITER",
             recruiterProfile: {
               create: {
-                name: user.user_metadata?.name || user.email?.split("@")[0] || "Recruiter",
+                name: (typeof user.user_metadata?.name === "string" ? user.user_metadata.name : null) || user.email?.split("@")[0] || "Recruiter",
                 address: input.address || "Kathmandu",
               },
             },
@@ -1069,7 +1077,7 @@ export async function requestDirectHire(input: {
         await prisma.recruiterProfile.create({
           data: {
             userId: user.id,
-            name: user.user_metadata?.name || user.email?.split("@")[0] || "Recruiter",
+            name: (typeof user.user_metadata?.name === "string" ? user.user_metadata.name : null) || user.email?.split("@")[0] || "Recruiter",
             address: input.address || "Kathmandu",
           },
         });
@@ -1118,7 +1126,7 @@ export async function requestDirectHire(input: {
         data: {
           status: "APPLIED",
           proposedRate: input.budget || existingApp.proposedRate,
-          coverNote: `Direct gig offer from ${user.user_metadata?.name || user.email?.split("@")[0]}`,
+          coverNote: `Direct gig offer from ${(typeof user.user_metadata?.name === "string" ? user.user_metadata.name : null) || user.email?.split("@")[0]}`,
         },
       });
     } else {
@@ -1127,24 +1135,27 @@ export async function requestDirectHire(input: {
           jobId: targetJobId,
           workerId: input.workerId,
           proposedRate: input.budget || null,
-          coverNote: `Direct gig offer from ${user.user_metadata?.name || user.email?.split("@")[0]}`,
+          coverNote: `Direct gig offer from ${(typeof user.user_metadata?.name === "string" ? user.user_metadata.name : null) || user.email?.split("@")[0]}`,
           status: "APPLIED",
         },
       });
     }
 
-    // Send high-priority in-app notification to worker
-    await prisma.notification.create({
-      data: {
-        userId: input.workerId,
-        type: "JOB_APPLICATION",
-        title: "⚡ Direct Gig Offer Received!",
-        titleNe: "⚡ प्रत्यक्ष कामको प्रस्ताव प्राप्त भयो!",
-        message: `A recruiter has sent you a direct booking request for "${targetJobTitle}" (Rs. ${input.budget || "Negotiable"}).`,
-        messageNe: `तपाईंलाई "${targetJobTitle}" को लागि प्रत्यक्ष प्रस्ताव आएको छ (रु. ${input.budget || "सहमति अनुसार"})।`,
-        link: "/dashboard",
-        isRead: false,
-      },
+    after(async () => {
+      await prisma.notification
+        .create({
+          data: {
+            userId: input.workerId,
+            type: "JOB_APPLICATION",
+            title: "⚡ Direct Gig Offer Received!",
+            titleNe: "⚡ प्रत्यक्ष कामको प्रस्ताव प्राप्त भयो!",
+            message: `A recruiter has sent you a direct booking request for "${targetJobTitle}" (Rs. ${input.budget || "Negotiable"}).`,
+            messageNe: `तपाईंलाई "${targetJobTitle}" को लागि प्रत्यक्ष प्रस्ताव आएको छ (रु. ${input.budget || "सहमति अनुसार"})।`,
+            link: "/dashboard",
+            isRead: false,
+          },
+        })
+        .catch(() => {});
     });
 
     revalidatePath("/dashboard");
@@ -1169,11 +1180,11 @@ export async function workerSafetyCheckIn(input: {
   checkedInAt?: string;
   checkedOutAt?: string;
 }> {
-  const supabase = await createClient();
-  const { data: { user }, error: authError } = await supabase.auth.getUser();
-  if (authError || !user) {
+  const userId = await getFastAuthUserId();
+  if (!userId) {
     return { success: false, error: "Not authenticated" };
   }
+  const user = { id: userId };
 
   try {
     const app = await prisma.application.findUnique({
@@ -1229,30 +1240,33 @@ export async function workerSafetyCheckIn(input: {
       },
     });
 
-    // Notify recruiter in-app
-    await prisma.notification.create({
-      data: {
-        userId: app.job.recruiterId,
-        type: "SYSTEM",
-        title:
-          input.action === "ARRIVED"
-            ? `📍 ${workerName} has arrived`
-            : `✅ ${workerName} checked out safely`,
-        titleNe:
-          input.action === "ARRIVED"
-            ? `📍 ${workerName} कार्यस्थलमा आइपुग्नुभयो`
-            : `✅ ${workerName} ले काम सुरक्षित सम्पन्न गर्नुभयो`,
-        message:
-          input.action === "ARRIVED"
-            ? `${workerName} checked in at ${app.job.address} (${timeLabel}) for "${app.job.title}".`
-            : `${workerName} marked safety check-out as Job Done (${timeLabel}) for "${app.job.title}".`,
-        messageNe:
-          input.action === "ARRIVED"
-            ? `${workerName} "${app.job.title}" को लागि ${timeLabel} मा आइपुग्नुभयो।`
-            : `${workerName} ले "${app.job.title}" को काम ${timeLabel} मा सम्पन्न चिन्ह लगाउनुभयो।`,
-        link: "/dashboard",
-        isRead: false,
-      },
+    after(async () => {
+      await prisma.notification
+        .create({
+          data: {
+            userId: app.job.recruiterId,
+            type: "SYSTEM",
+            title:
+              input.action === "ARRIVED"
+                ? `📍 ${workerName} has arrived`
+                : `✅ ${workerName} checked out safely`,
+            titleNe:
+              input.action === "ARRIVED"
+                ? `📍 ${workerName} कार्यस्थलमा आइपुग्नुभयो`
+                : `✅ ${workerName} ले काम सुरक्षित सम्पन्न गर्नुभयो`,
+            message:
+              input.action === "ARRIVED"
+                ? `${workerName} checked in at ${app.job.address} (${timeLabel}) for "${app.job.title}".`
+                : `${workerName} marked safety check-out as Job Done (${timeLabel}) for "${app.job.title}".`,
+            messageNe:
+              input.action === "ARRIVED"
+                ? `${workerName} "${app.job.title}" को लागि ${timeLabel} मा आइपुग्नुभयो।`
+                : `${workerName} ले "${app.job.title}" को काम ${timeLabel} मा सम्पन्न चिन्ह लगाउनुभयो।`,
+            link: "/dashboard",
+            isRead: false,
+          },
+        })
+        .catch(() => {});
     });
 
     revalidatePath("/dashboard");

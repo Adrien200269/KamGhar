@@ -1,6 +1,6 @@
 import { Suspense } from "react";
 import { getJobs, getAppliedJobIds } from "@/app/actions/job";
-import { getCurrentUserProfile } from "@/app/actions/profile";
+import { getLayoutUser } from "@/lib/auth-server";
 import JobsFeed from "./jobs-feed";
 import JobsLayout from "./jobs-layout";
 import LoadingAnimation from "@/components/loading-animation";
@@ -20,32 +20,15 @@ export default async function JobsPage({
   const initialCategory = params?.category?.trim() || undefined;
   const initialDistrict = params?.district?.trim() || undefined;
 
-  const [dbUser, initialJobs] = await Promise.all([
-    getCurrentUserProfile(),
+  const [layoutUser, initialJobs, appliedJobIds] = await Promise.all([
+    getLayoutUser(),
     getJobs({
       search: initialSearch,
       category: initialCategory && initialCategory !== "ALL" ? initialCategory : undefined,
       district: initialDistrict && initialDistrict !== "ALL" ? initialDistrict : undefined,
     }),
+    getAppliedJobIds(),
   ]);
-
-  const appliedJobIds = dbUser
-    ? await getAppliedJobIds()
-    : [];
-
-  const profile = dbUser?.role === "WORKER"
-    ? dbUser.workerProfile
-    : dbUser?.recruiterProfile;
-
-  const layoutUser = dbUser
-    ? {
-        id: dbUser.id,
-        email: dbUser.email,
-        role: dbUser.role,
-        name: profile?.name ?? null,
-        photoUrl: profile?.profilePhotoUrl ?? null,
-      }
-    : null;
 
   return (
     <JobsLayout user={layoutUser}>
@@ -60,8 +43,8 @@ export default async function JobsPage({
           <JobsFeed
             initialJobs={initialJobs}
             appliedJobIds={appliedJobIds}
-            isLoggedIn={!!dbUser}
-            userRole={dbUser?.role ?? null}
+            isLoggedIn={!!layoutUser}
+            userRole={layoutUser?.role ?? null}
           />
         </Suspense>
       </div>

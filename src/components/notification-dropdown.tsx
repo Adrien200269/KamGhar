@@ -17,7 +17,6 @@ import {
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
-  getUserNotifications,
   markNotificationAsRead,
   markAllNotificationsAsRead,
   type NotificationItem,
@@ -49,12 +48,17 @@ export default function NotificationDropdown({ onOpenChat, onNewData }: Notifica
   const [activeTab, setActiveTab] = useState<"ALL" | "MESSAGES" | "JOBS">("ALL");
   const [currentUserId, setCurrentUserId] = useState<string>("");
   const [realtimeStatus, setRealtimeStatus] = useState<string>("CONNECTING");
+  const realtimeStatusRef = useRef<string>("CONNECTING");
   const dropdownRef = useRef<HTMLDivElement | null>(null);
   const knownNotifIdsRef = useRef<Set<string> | null>(null);
   const onNewDataRef = useRef(onNewData);
   const lastFetchAtRef = useRef<number>(0);
   const router = useRouter();
   const { lang, tx } = useLanguage();
+
+  useEffect(() => {
+    realtimeStatusRef.current = realtimeStatus;
+  }, [realtimeStatus]);
 
   useEffect(() => {
     onNewDataRef.current = onNewData;
@@ -68,7 +72,12 @@ export default function NotificationDropdown({ onOpenChat, onNewData }: Notifica
     lastFetchAtRef.current = now;
 
     try {
-      const data = await getUserNotifications();
+      const res = await fetch("/api/notifications");
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        notifications: NotificationItem[];
+        unreadCount: number;
+      };
       setNotifications(data.notifications);
       setUnreadCount(data.unreadCount);
 
@@ -94,8 +103,8 @@ export default function NotificationDropdown({ onOpenChat, onNewData }: Notifica
 
   useEffect(() => {
     const supabase = createClient();
-    supabase.auth.getUser().then(({ data }) => {
-      setCurrentUserId(data.user?.id ?? "");
+    supabase.auth.getSession().then(({ data }) => {
+      setCurrentUserId(data.session?.user?.id ?? "");
     });
     const {
       data: { subscription },
@@ -150,18 +159,20 @@ export default function NotificationDropdown({ onOpenChat, onNewData }: Notifica
       fetchNotifs(true);
     }, 0);
     const interval = setInterval(() => {
-      if (realtimeStatus !== "SUBSCRIBED") {
+      if (realtimeStatusRef.current !== "SUBSCRIBED") {
         fetchNotifs();
       }
     }, 30000);
 
     const handleVisibility = () => {
-      if (!document.hidden) {
+      if (!document.hidden && realtimeStatusRef.current !== "SUBSCRIBED") {
         fetchNotifs();
       }
     };
     const handleFocus = () => {
-      fetchNotifs();
+      if (realtimeStatusRef.current !== "SUBSCRIBED") {
+        fetchNotifs();
+      }
     };
     document.addEventListener("visibilitychange", handleVisibility);
     window.addEventListener("focus", handleFocus);
@@ -172,7 +183,7 @@ export default function NotificationDropdown({ onOpenChat, onNewData }: Notifica
       document.removeEventListener("visibilitychange", handleVisibility);
       window.removeEventListener("focus", handleFocus);
     };
-  }, [realtimeStatus]);
+  }, []);
 
   // Close on outside click
   useEffect(() => {

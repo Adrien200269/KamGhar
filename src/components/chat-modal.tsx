@@ -15,12 +15,8 @@ import {
   CheckCheck,
   Clock,
 } from "lucide-react";
-import {
-  sendMessage,
-  getConversationMessages,
-  markConversationMessagesRead,
-  type MessageItem,
-} from "@/app/actions/chat";
+import type { MessageItem } from "@/app/actions/chat";
+import type { ChatRecipientMeta } from "@/lib/chat-server";
 import { usePostgresChanges } from "@/lib/supabase/realtime";
 import {
   RECRUITER_QUICK_TEMPLATES,
@@ -31,7 +27,10 @@ import {
 interface ChatModalProps {
   isOpen: boolean;
   onClose: () => void;
-  conversationId: string;
+  conversationId?: string;
+  targetUserId?: string;
+  jobId?: string | null;
+  onAuthRequired?: () => void;
   recipientName: string;
   recipientRole?: string;
   recipientPhoto?: string | null;
@@ -73,6 +72,9 @@ export default function ChatModal({
   isOpen,
   onClose,
   conversationId,
+  targetUserId,
+  jobId,
+  onAuthRequired,
   recipientName,
   recipientRole,
   recipientPhoto,
@@ -85,13 +87,52 @@ export default function ChatModal({
   const [fetchedUserId, setFetchedUserId] = useState<string>("");
   const activeUserId = currentUserId || fetchedUserId;
 
+  const convoKey = `${conversationId ?? ""}:${targetUserId ?? ""}:${jobId ?? ""}`;
+  const [prevConvoKey, setPrevConvoKey] = useState(convoKey);
+  const [resolvedConversationId, setResolvedConversationId] = useState<string>(
+    conversationId || ""
+  );
+  const [resolvedRecipient, setResolvedRecipient] = useState<ChatRecipientMeta | null>(null);
   const [messages, setMessages] = useState<MessageItem[]>(initialMessages || []);
   const [inputText, setInputText] = useState("");
-  const [loading, setLoading] = useState(initialMessages === undefined);
+  const [loading, setLoading] = useState(
+    initialMessages === undefined && Boolean(conversationId || targetUserId)
+  );
+
+  if (prevConvoKey !== convoKey) {
+    setPrevConvoKey(convoKey);
+    setResolvedConversationId(conversationId || "");
+    setResolvedRecipient(null);
+    setMessages(initialMessages || []);
+    setLoading(initialMessages === undefined && Boolean(conversationId || targetUserId));
+  }
   const [sending, setSending] = useState(false);
   const [showTemplates, setShowTemplates] = useState(false);
   const [realtimeStatus, setRealtimeStatus] = useState<string>("CONNECTING");
+  const realtimeStatusRef = useRef<string>("CONNECTING");
   const msgCounterRef = useRef(0);
+  const onAuthRequiredRef = useRef(onAuthRequired);
+
+  useEffect(() => {
+    onAuthRequiredRef.current = onAuthRequired;
+  }, [onAuthRequired]);
+
+  useEffect(() => {
+    realtimeStatusRef.current = realtimeStatus;
+  }, [realtimeStatus]);
+
+  const displayRecipientName = resolvedRecipient?.name || recipientName;
+  const displayRecipientRole = resolvedRecipient?.role || recipientRole;
+  const displayRecipientPhoto =
+    resolvedRecipient?.profilePhotoUrl !== undefined
+      ? resolvedRecipient.profilePhotoUrl
+      : recipientPhoto;
+  const displayRecipientPhone =
+    resolvedRecipient?.phone !== undefined ? resolvedRecipient.phone : recipientPhone;
+  const displayRecipientVerified =
+    resolvedRecipient?.verified !== undefined
+      ? resolvedRecipient.verified
+      : recipientVerified;
 
   // Latest message timestamp tracker for incremental polling
   const latestTimestampRef = useRef<string | null>(
@@ -104,8 +145,8 @@ export default function ChatModal({
     if (!currentUserId) {
       import("@/lib/supabase/client").then(({ createClient }) => {
         const supabase = createClient();
-        supabase.auth.getUser().then(({ data: { user } }) => {
-          if (user) setFetchedUserId(user.id);
+        supabase.auth.getSession().then(({ data: { session } }) => {
+          if (session?.user) setFetchedUserId(session.user.id);
         });
       });
     }
@@ -156,19 +197,14 @@ export default function ChatModal({
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   };
 
-  // Reset messages & timestamp ref when conversation changes
+  // Sync latest message timestamp ref when conversation changes
   useEffect(() => {
-    const timer = setTimeout(() => {
-      const initial = initialMessages || [];
-      setMessages(initial);
-      setLoading(initialMessages === undefined);
-      latestTimestampRef.current =
-        initial.length > 0
-          ? new Date(initial[initial.length - 1].createdAt).toISOString()
-          : null;
-    }, 0);
-    return () => clearTimeout(timer);
-  }, [conversationId, initialMessages]);
+    const initial = initialMessages || [];
+    latestTimestampRef.current =
+      initial.length > 0
+        ? new Date(initial[initial.length - 1].createdAt).toISOString()
+        : null;
+  }, [convoKey, initialMessages]);
 
   // Clean up recording resources when closing or unmounting
   useEffect(() => {
@@ -191,24 +227,24 @@ export default function ChatModal({
     };
   }, [isOpen]);
 
-  // Initial load, Realtime postgres_changes subscription, and low-frequency catch-up
+  // Realtime postgres_changes subscription
   usePostgresChanges({
-    channelName: `chat:${conversationId}`,
-    enabled: Boolean(isOpen && conversationId),
+    channelName: `chat:${resolvedConversationId || "pending"}`,
+    enabled: Boolean(isOpen && resolvedConversationId),
     onStatusChange: setRealtimeStatus,
     bindings: [
       {
         event: "INSERT",
         schema: "public",
         table: "messages",
-        filter: `conversationId=eq.${conversationId}`,
+        filter: `conversationId=eq.${resolvedConversationId}`,
         onEvent: (payload) => {
           const raw = payload.new as Record<string, unknown>;
           if (!raw || typeof raw.id !== "string") return;
 
           const incoming: MessageItem = {
             id: raw.id,
-            conversationId: String(raw.conversationId ?? conversationId),
+            conversationId: String(raw.conversationId ?? resolvedConversationId),
             senderId: String(raw.senderId ?? ""),
             receiverId: String(raw.receiverId ?? ""),
             content: String(raw.content ?? ""),
@@ -220,7 +256,11 @@ export default function ChatModal({
           const isFromOther = Boolean(activeUserId && incoming.senderId !== activeUserId);
           if (isFromOther) {
             incoming.isRead = true;
-            void markConversationMessagesRead(conversationId);
+            void fetch("/api/chat/read", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ conversationId: resolvedConversationId }),
+            }).catch(() => {});
           }
 
           setMessages((prev) => {
@@ -235,7 +275,10 @@ export default function ChatModal({
               );
               if (optIdx !== -1) {
                 const next = [...prev];
-                next[optIdx] = incoming;
+                next[optIdx] = {
+                  ...incoming,
+                  audioUrl: prev[optIdx].audioUrl || incoming.audioUrl,
+                };
                 return next;
               }
             }
@@ -250,7 +293,7 @@ export default function ChatModal({
         event: "UPDATE",
         schema: "public",
         table: "messages",
-        filter: `conversationId=eq.${conversationId}`,
+        filter: `conversationId=eq.${resolvedConversationId}`,
         onEvent: (payload) => {
           const raw = payload.new as Record<string, unknown>;
           if (!raw || typeof raw.id !== "string") return;
@@ -270,8 +313,86 @@ export default function ChatModal({
     ],
   });
 
+  // Initial load (runs ONCE per open/conversation, never re-runs on realtimeStatus transitions)
   useEffect(() => {
-    if (!isOpen || !conversationId) return;
+    if (!isOpen) return;
+    if (!conversationId && !targetUserId) return;
+    if (conversationId && initialMessages !== undefined) return;
+
+    const controller = new AbortController();
+
+    const loadInitial = async () => {
+      try {
+        if (conversationId) {
+          const includeMeta = recipientName === "Chat" ? "&includeMeta=1" : "";
+          const res = await fetch(
+            `/api/chat/messages?conversationId=${encodeURIComponent(conversationId)}${includeMeta}`,
+            { signal: controller.signal }
+          );
+          if (res.status === 401) {
+            onAuthRequiredRef.current?.();
+            return;
+          }
+          if (!res.ok) throw new Error("Failed to fetch messages");
+          const data = (await res.json()) as {
+            messages?: MessageItem[];
+            currentUserId?: string;
+            recipient?: ChatRecipientMeta;
+          };
+          if (controller.signal.aborted) return;
+          const msgs = data.messages ?? [];
+          setMessages(msgs);
+          if (data.currentUserId) setFetchedUserId(data.currentUserId);
+          if (data.recipient) setResolvedRecipient(data.recipient);
+          setLoading(false);
+          if (msgs.length > 0) {
+            latestTimestampRef.current = new Date(msgs[msgs.length - 1].createdAt).toISOString();
+          }
+        } else if (targetUserId) {
+          const res = await fetch("/api/chat/open", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ targetUserId, jobId: jobId ?? null }),
+            signal: controller.signal,
+          });
+          if (res.status === 401) {
+            onAuthRequiredRef.current?.();
+            return;
+          }
+          if (!res.ok) throw new Error("Failed to open conversation");
+          const data = (await res.json()) as {
+            conversationId: string;
+            messages: MessageItem[];
+            currentUserId?: string;
+          };
+          if (controller.signal.aborted) return;
+          setResolvedConversationId(data.conversationId);
+          setMessages(data.messages || []);
+          if (data.currentUserId) setFetchedUserId(data.currentUserId);
+          setLoading(false);
+          if (data.messages && data.messages.length > 0) {
+            latestTimestampRef.current = new Date(
+              data.messages[data.messages.length - 1].createdAt
+            ).toISOString();
+          }
+        }
+      } catch (err) {
+        if ((err as { name?: string })?.name === "AbortError") return;
+        console.error("Error loading chat messages:", err);
+        setLoading(false);
+      }
+    };
+
+    void loadInitial();
+
+    return () => {
+      controller.abort();
+    };
+  }, [isOpen, conversationId, targetUserId, jobId, initialMessages, recipientName]);
+
+  // Low-frequency fallback catch-up when Realtime socket is not subscribed
+  useEffect(() => {
+    if (!isOpen || !resolvedConversationId) return;
 
     let mounted = true;
 
@@ -279,58 +400,43 @@ export default function ChatModal({
       if (typeof document !== "undefined" && document.hidden) return;
       try {
         const since = latestTimestampRef.current;
+        const url = since
+          ? `/api/chat/messages?conversationId=${encodeURIComponent(
+              resolvedConversationId
+            )}&after=${encodeURIComponent(since)}`
+          : `/api/chat/messages?conversationId=${encodeURIComponent(resolvedConversationId)}`;
+        const res = await fetch(url);
+        if (!res.ok) return;
+        const data = (await res.json()) as { messages?: MessageItem[] };
+        const fetched = data.messages ?? [];
+        if (!mounted || fetched.length === 0) return;
+
         if (since) {
-          const newMsgs = await getConversationMessages(conversationId, since);
-          if (mounted && newMsgs && newMsgs.length > 0) {
-            setMessages((prev) => {
-              const existingIds = new Set(prev.map((m) => m.id));
-              const fresh = newMsgs.filter((m) => !existingIds.has(m.id));
-              if (fresh.length === 0) return prev;
-              return [...prev, ...fresh];
-            });
-            const last = newMsgs[newMsgs.length - 1];
-            latestTimestampRef.current = new Date(last.createdAt).toISOString();
-          }
+          setMessages((prev) => {
+            const existingIds = new Set(prev.map((m) => m.id));
+            const fresh = fetched.filter((m) => !existingIds.has(m.id));
+            if (fresh.length === 0) return prev;
+            return [...prev, ...fresh];
+          });
         } else {
-          const msgs = await getConversationMessages(conversationId);
-          if (mounted && msgs && msgs.length > 0) {
-            setMessages(msgs);
-            const last = msgs[msgs.length - 1];
-            latestTimestampRef.current = new Date(last.createdAt).toISOString();
-          }
+          setMessages(fetched);
         }
+        const last = fetched[fetched.length - 1];
+        latestTimestampRef.current = new Date(last.createdAt).toISOString();
       } catch (err) {
         console.error("Chat sync error:", err);
       }
     };
 
-    // Fetch full messages if not provided via props
-    if (initialMessages === undefined) {
-      getConversationMessages(conversationId)
-        .then((msgs) => {
-          if (mounted) {
-            setMessages(msgs);
-            setLoading(false);
-            if (msgs.length > 0) {
-              const last = msgs[msgs.length - 1];
-              latestTimestampRef.current = new Date(last.createdAt).toISOString();
-            }
-          }
-        })
-        .catch((err) => {
-          console.error("Error loading chat messages:", err);
-          if (mounted) setLoading(false);
-        });
-    }
-
     const handleVisibility = () => {
-      if (!document.hidden) void catchUpMessages();
+      if (!document.hidden && realtimeStatusRef.current !== "SUBSCRIBED") {
+        void catchUpMessages();
+      }
     };
     document.addEventListener("visibilitychange", handleVisibility);
 
-    // Fallback catch-up only if Realtime socket is not currently subscribed
     const fallbackInterval = setInterval(() => {
-      if (realtimeStatus !== "SUBSCRIBED") {
+      if (realtimeStatusRef.current !== "SUBSCRIBED") {
         void catchUpMessages();
       }
     }, 10000);
@@ -340,7 +446,7 @@ export default function ChatModal({
       document.removeEventListener("visibilitychange", handleVisibility);
       clearInterval(fallbackInterval);
     };
-  }, [isOpen, conversationId, initialMessages, realtimeStatus]);
+  }, [isOpen, resolvedConversationId]);
 
   useEffect(() => {
     scrollToBottom();
@@ -348,17 +454,18 @@ export default function ChatModal({
 
   const handleSend = async (textToSend?: string) => {
     const text = (textToSend ?? inputText).trim();
-    if (!text || sending) return;
+    if (!text || !resolvedConversationId) return;
 
-    setSending(true);
-    setInputText("");
+    if (!textToSend) {
+      setInputText("");
+    }
     setShowTemplates(false);
 
     // Instant Optimistic Message Render
     const tempId = createOptimisticId(msgCounterRef.current++);
     const optimisticMessage: MessageItem = {
       id: tempId,
-      conversationId,
+      conversationId: resolvedConversationId,
       senderId: activeUserId || currentUserId || "me",
       receiverId: "",
       content: text,
@@ -370,13 +477,22 @@ export default function ChatModal({
     setMessages((prev) => [...prev, optimisticMessage]);
 
     try {
-      const res = await sendMessage({
-        conversationId,
-        content: text,
+      const response = await fetch("/api/chat/messages", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          conversationId: resolvedConversationId,
+          content: text,
+        }),
       });
+      const res = (await response.json()) as {
+        success: boolean;
+        message?: MessageItem;
+        error?: string;
+      };
 
       if (res.success && res.message) {
-        const persisted = res.message as MessageItem;
+        const persisted = res.message;
         setMessages((prev) => {
           if (prev.some((m) => m.id === persisted.id)) {
             return prev.filter((m) => m.id !== tempId);
@@ -392,8 +508,6 @@ export default function ChatModal({
     } catch (err) {
       console.error("Send error:", err);
       setMessages((prev) => prev.filter((m) => m.id !== tempId));
-    } finally {
-      setSending(false);
     }
   };
 
@@ -436,13 +550,14 @@ export default function ChatModal({
         const reader = new FileReader();
         reader.readAsDataURL(audioBlob);
         reader.onloadend = async () => {
+          if (!resolvedConversationId) return;
           const base64Audio = reader.result as string;
           setSending(true);
 
           const tempId = createOptimisticId(msgCounterRef.current++);
           const optimisticMsg: MessageItem = {
             id: tempId,
-            conversationId,
+            conversationId: resolvedConversationId,
             senderId: activeUserId || currentUserId || "me",
             receiverId: "",
             content: `🎙️ Voice Message (${finalDuration}s)`,
@@ -453,13 +568,24 @@ export default function ChatModal({
           setMessages((prev) => [...prev, optimisticMsg]);
 
           try {
-            const res = await sendMessage({
-              conversationId,
-              content: `🎙️ Voice Message (${finalDuration}s)`,
-              audioUrl: base64Audio,
+            const response = await fetch("/api/chat/messages", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                conversationId: resolvedConversationId,
+                content: `🎙️ Voice Message (${finalDuration}s)`,
+                audioUrl: base64Audio,
+              }),
             });
+            const res = (await response.json()) as {
+              success: boolean;
+              message?: MessageItem;
+            };
             if (res.success && res.message) {
-              const persisted = res.message as MessageItem;
+              const persisted = {
+                ...res.message,
+                audioUrl: base64Audio,
+              };
               setMessages((prev) => {
                 if (prev.some((m) => m.id === persisted.id)) {
                   return prev.filter((m) => m.id !== tempId);
@@ -510,30 +636,30 @@ export default function ChatModal({
           {/* Header */}
           <div className="px-5 py-3.5 border-b border-slate-200/80 dark:border-slate-800 flex items-center justify-between bg-slate-50/70 dark:bg-slate-800/40">
             <div className="flex items-center gap-3">
-              {recipientPhoto ? (
+              {displayRecipientPhoto ? (
                 <img
-                  src={recipientPhoto}
-                  alt={recipientName}
+                  src={displayRecipientPhoto}
+                  alt={displayRecipientName}
                   className="w-10 h-10 rounded-2xl object-cover shadow-xs border border-orange-200 dark:border-orange-800/50"
                 />
               ) : (
                 <div className="w-10 h-10 rounded-2xl bg-gradient-to-br from-orange-500 to-amber-500 text-white font-extrabold text-base flex items-center justify-center shadow-xs">
-                  {recipientName[0]?.toUpperCase()}
+                  {displayRecipientName[0]?.toUpperCase()}
                 </div>
               )}
               <div>
                 <div className="flex items-center gap-1.5">
                   <h3 className="text-sm font-extrabold text-slate-900 dark:text-white leading-tight">
-                    {recipientName}
+                    {displayRecipientName}
                   </h3>
-                  {recipientVerified && (
+                  {displayRecipientVerified && (
                     <span title="KamGhar Verified" className="text-blue-500">
                       <ShieldCheck className="w-4 h-4" />
                     </span>
                   )}
                 </div>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
-                  <span>{recipientRole === "WORKER" ? "Skilled Worker" : "Client / Recruiter"}</span>
+                  <span>{displayRecipientRole === "WORKER" ? "Skilled Worker" : "Client / Recruiter"}</span>
                   {realtimeStatus === "SUBSCRIBED" && (
                     <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
                       <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
@@ -545,9 +671,9 @@ export default function ChatModal({
             </div>
 
             <div className="flex items-center gap-1.5">
-              {recipientPhone && (
+              {displayRecipientPhone && (
                 <a
-                  href={`tel:${recipientPhone}`}
+                  href={`tel:${displayRecipientPhone}`}
                   title="Direct Call"
                   className="p-2 rounded-xl text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 transition-colors"
                 >
@@ -945,7 +1071,7 @@ export default function ChatModal({
 
                 <button
                   type="submit"
-                  disabled={!inputText.trim() || sending}
+                  disabled={!inputText.trim() || !resolvedConversationId}
                   className="p-2.5 rounded-2xl bg-orange-600 hover:bg-orange-700 disabled:opacity-50 text-white transition-all cursor-pointer shadow-xs"
                 >
                   {sending ? (

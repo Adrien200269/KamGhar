@@ -1,7 +1,8 @@
 "use server";
 
+import { after } from "next/server";
 import { z } from "zod";
-import { createClient } from "@/lib/supabase/server";
+import { getFastAuthUser, getFastAuthUserId } from "@/lib/auth-server";
 import { prisma } from "@/lib/prisma";
 import { sendFeedbackEmail } from "@/lib/email";
 
@@ -50,10 +51,7 @@ export async function submitFeedback(
     let resolvedEmail: string | null = email ? email : null;
     let submitterName: string | null = null;
 
-    const supabase = await createClient();
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
+    const user = await getFastAuthUser();
 
     if (user) {
       const dbUser = await prisma.user.findUnique({
@@ -86,13 +84,15 @@ export async function submitFeedback(
       },
     });
 
-    await sendFeedbackEmail({
-      category,
-      rating: rating ?? null,
-      message,
-      submitterEmail: resolvedEmail,
-      submitterName,
-      pageUrl: pageUrl || null,
+    after(async () => {
+      await sendFeedbackEmail({
+        category,
+        rating: rating ?? null,
+        message,
+        submitterEmail: resolvedEmail,
+        submitterName,
+        pageUrl: pageUrl || null,
+      }).catch(() => {});
     });
 
     return { success: true };
@@ -132,17 +132,13 @@ export async function getAdminFeedbacksList(): Promise<{
   error?: string;
 }> {
   try {
-    const supabase = await createClient();
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-
-    if (!user) {
+    const userId = await getFastAuthUserId();
+    if (!userId) {
       return { success: false, error: "Unauthorized" };
     }
 
     const dbUser = await prisma.user.findUnique({
-      where: { id: user.id },
+      where: { id: userId },
       select: { role: true },
     });
 

@@ -33,7 +33,7 @@ import {
 import { getPublicWorkers } from "@/app/actions/profile";
 import { NEPAL_DISTRICTS, getWorkerTier } from "@/lib/constants";
 import ChatModal from "@/components/chat-modal";
-import { getOrCreateConversation, type MessageItem } from "@/app/actions/chat";
+import type { MessageItem } from "@/app/actions/chat";
 import { useLanguage } from "@/components/language-provider";
 import { calculateHaversineDistanceKm, formatDistance } from "@/lib/geo";
 import { getRemainingBoostInfo } from "@/lib/boost";
@@ -222,9 +222,10 @@ export default function WorkersFeed({
 
   const [selectedWorkerDetails, setSelectedWorkerDetails] = useState<WorkerItem | null>(null);
 
-  const [chatLoadingId, setChatLoadingId] = useState<string | null>(null);
+  const [chatLoadingId] = useState<string | null>(null);
   const [activeChat, setActiveChat] = useState<{
-    conversationId: string;
+    conversationId?: string;
+    targetUserId?: string;
     recipientName: string;
     recipientRole?: string;
     recipientPhoto?: string | null;
@@ -236,30 +237,15 @@ export default function WorkersFeed({
 
   const router = useRouter();
 
-  const handleStartChat = async (worker: WorkerItem) => {
-    try {
-      setChatLoadingId(worker.userId);
-      const res = await getOrCreateConversation(worker.userId);
-      setActiveChat({
-        conversationId: res.conversationId,
-        recipientName: worker.name,
-        recipientRole: "WORKER",
-        recipientPhoto: worker.profilePhotoUrl,
-        recipientPhone: worker.user.phone,
-        recipientVerified: worker.kycStatus === "VERIFIED",
-        currentUserId: res.currentUserId,
-        initialMessages: res.messages,
-      });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "";
-      if (msg.toLowerCase().includes("not authenticated")) {
-        router.push("/login?next=/workers");
-        return;
-      }
-      console.error("Could not start chat:", err);
-    } finally {
-      setChatLoadingId(null);
-    }
+  const handleStartChat = (worker: WorkerItem) => {
+    setActiveChat({
+      targetUserId: worker.userId,
+      recipientName: worker.name,
+      recipientRole: "WORKER",
+      recipientPhoto: worker.profilePhotoUrl,
+      recipientPhone: worker.user.phone,
+      recipientVerified: worker.kycStatus === "VERIFIED",
+    });
   };
 
   const [isPending, startTransition] = useTransition();
@@ -328,7 +314,10 @@ export default function WorkersFeed({
     return () => clearTimeout(timer);
   }, [initialWorkers, paramSearch, paramSkill, paramDistrict, silentRefetchWorkers]);
 
-  const [realtimeStatus, setRealtimeStatus] = useState<string>("CONNECTING");
+  const realtimeStatusRef = useRef<string>("CONNECTING");
+  const setRealtimeStatus = useCallback((status: string) => {
+    realtimeStatusRef.current = status;
+  }, []);
 
   const scheduleRealtimeRefetch = useDebouncedRealtimeCallback(() => {
     void silentRefetchWorkers(true);
@@ -354,16 +343,26 @@ export default function WorkersFeed({
     ],
   });
 
-  // Automatic background refetching on tab focus, new notifications, and fallback interval
+  // Automatic background refetching when disconnected and fallback interval
   useEffect(() => {
     const handleVisibility = () => {
-      if (!document.hidden) void silentRefetchWorkers();
+      if (!document.hidden && realtimeStatusRef.current !== "SUBSCRIBED") {
+        void silentRefetchWorkers();
+      }
     };
     const handleFocus = () => {
-      void silentRefetchWorkers();
+      if (realtimeStatusRef.current !== "SUBSCRIBED") {
+        void silentRefetchWorkers();
+      }
     };
-    const handleNewData = () => {
-      void silentRefetchWorkers(true);
+    const handleNewData = (event: Event) => {
+      const detail = (event as CustomEvent<Array<{ type?: string }>>).detail;
+      const hasNonChatEvent = Array.isArray(detail)
+        ? detail.some((n) => n?.type !== "MESSAGE")
+        : true;
+      if (hasNonChatEvent) {
+        void silentRefetchWorkers(true);
+      }
     };
 
     document.addEventListener("visibilitychange", handleVisibility);
@@ -371,7 +370,7 @@ export default function WorkersFeed({
     window.addEventListener("kamghar:new-data", handleNewData);
 
     const interval = setInterval(() => {
-      if (realtimeStatus !== "SUBSCRIBED") {
+      if (realtimeStatusRef.current !== "SUBSCRIBED") {
         void silentRefetchWorkers();
       }
     }, 30000);
@@ -382,7 +381,7 @@ export default function WorkersFeed({
       window.removeEventListener("kamghar:new-data", handleNewData);
       clearInterval(interval);
     };
-  }, [silentRefetchWorkers, realtimeStatus]);
+  }, [silentRefetchWorkers]);
 
   const handleFilterChange = (
     newSearch = search,
@@ -1229,6 +1228,11 @@ export default function WorkersFeed({
           isOpen={!!activeChat}
           onClose={() => setActiveChat(null)}
           conversationId={activeChat.conversationId}
+          targetUserId={activeChat.targetUserId}
+          onAuthRequired={() => {
+            setActiveChat(null);
+            router.push("/login?next=/workers");
+          }}
           recipientName={activeChat.recipientName}
           recipientRole={activeChat.recipientRole}
           recipientPhoto={activeChat.recipientPhoto}

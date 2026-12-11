@@ -99,7 +99,8 @@ import AvailabilityCalendar, {
   parseAvailabilitySchedule,
 } from "@/components/availability-calendar";
 import ChatModal from "@/components/chat-modal";
-import { getOrCreateConversation, type MessageItem } from "@/app/actions/chat";
+import RateWorkerModal from "@/components/rate-worker-modal";
+import type { MessageItem } from "@/app/actions/chat";
 import { getWorkerTier } from "@/lib/constants";
 type JobApplicant = {
   id: string;
@@ -135,6 +136,14 @@ type JobApplicant = {
   };
 };
 
+type JobReview = {
+  id: string;
+  targetUserId: string;
+  rating: number;
+  comment: string | null;
+  createdAt?: Date | string;
+};
+
 type Job = {
   id: string;
   title: string;
@@ -147,6 +156,7 @@ type Job = {
   isBoosted?: boolean;
   boostedUntil?: Date | string | null;
   createdAt: Date;
+  reviews?: JobReview[];
   applications?: JobApplicant[];
 };
 
@@ -374,6 +384,15 @@ export default function DashboardView({
     paidAmount?: number | null;
   } | null>(null);
 
+  const [rateWorkerModalData, setRateWorkerModalData] = useState<{
+    jobId: string;
+    jobTitle: string;
+    workerId: string;
+    workerName: string;
+    workerPhoto?: string | null;
+    existingReview?: JobReview | null;
+  } | null>(null);
+
   // Visiting card & Work Safety modals
   const [showVisitingCardModal, setShowVisitingCardModal] = useState(false);
   const [safetyModalData, setSafetyModalData] = useState<{
@@ -455,9 +474,11 @@ export default function DashboardView({
   const [copiedPhone, setCopiedPhone] = useState(false);
 
   // In-App Chat Modal state
-  const [chatLoadingId, setChatLoadingId] = useState<string | null>(null);
+  const [chatLoadingId] = useState<string | null>(null);
   const [activeChat, setActiveChat] = useState<{
-    conversationId: string;
+    conversationId?: string;
+    targetUserId?: string;
+    jobId?: string | null;
     recipientName: string;
     recipientRole?: string;
     recipientPhoto?: string | null;
@@ -467,7 +488,7 @@ export default function DashboardView({
     currentUserId?: string;
   } | null>(null);
 
-  const handleOpenChat = async (
+  const handleOpenChat = (
     targetUserId: string,
     targetName: string,
     role?: string,
@@ -476,24 +497,16 @@ export default function DashboardView({
     verified?: boolean,
     jobId?: string | null
   ) => {
-    try {
-      setChatLoadingId(targetUserId);
-      const res = await getOrCreateConversation(targetUserId, jobId);
-      setActiveChat({
-        conversationId: res.conversationId,
-        recipientName: targetName,
-        recipientRole: role,
-        recipientPhoto: photo,
-        recipientPhone: phone,
-        recipientVerified: verified,
-        initialMessages: res.messages,
-        currentUserId: res.currentUserId || user.id,
-      });
-    } catch (err) {
-      console.error("Failed to start chat:", err);
-    } finally {
-      setChatLoadingId(null);
-    }
+    setActiveChat({
+      targetUserId,
+      jobId,
+      recipientName: targetName,
+      recipientRole: role,
+      recipientPhoto: photo,
+      recipientPhone: phone,
+      recipientVerified: verified,
+      currentUserId: user.id,
+    });
   };
 
   useEffect(() => {
@@ -663,7 +676,10 @@ export default function DashboardView({
   ]);
   const lastAutoRefreshAtRef = useRef(0);
   const showSettingsModalRef = useRef(showSettingsModal);
-  const [realtimeStatus, setRealtimeStatus] = useState<string>("CONNECTING");
+  const realtimeStatusRef = useRef<string>("CONNECTING");
+  const setRealtimeStatus = useCallback((status: string) => {
+    realtimeStatusRef.current = status;
+  }, []);
   useEffect(() => {
     showSettingsModalRef.current = showSettingsModal;
   }, [showSettingsModal]);
@@ -704,26 +720,6 @@ export default function DashboardView({
         onEvent: scheduleRealtimeRefresh,
       },
       {
-        event: "*",
-        schema: "public",
-        table: "conversations",
-        onEvent: scheduleRealtimeRefresh,
-      },
-      {
-        event: "*",
-        schema: "public",
-        table: "messages",
-        filter: `receiverId=eq.${user.id}`,
-        onEvent: scheduleRealtimeRefresh,
-      },
-      {
-        event: "INSERT",
-        schema: "public",
-        table: "messages",
-        filter: `senderId=eq.${user.id}`,
-        onEvent: scheduleRealtimeRefresh,
-      },
-      {
         event: "INSERT",
         schema: "public",
         table: "notifications",
@@ -754,13 +750,17 @@ export default function DashboardView({
     ],
   });
 
-  // Automatic refetching when tab regains focus, new notifications arrive, or fallback poll when disconnected
+  // Automatic refetching when tab regains focus (only when disconnected), new notifications arrive, or fallback poll
   useEffect(() => {
     const handleVisibility = () => {
-      if (!document.hidden) triggerAutoRefresh();
+      if (!document.hidden && realtimeStatusRef.current !== "SUBSCRIBED") {
+        triggerAutoRefresh();
+      }
     };
     const handleFocus = () => {
-      triggerAutoRefresh();
+      if (realtimeStatusRef.current !== "SUBSCRIBED") {
+        triggerAutoRefresh();
+      }
     };
     const handleNewData = () => {
       triggerAutoRefresh(true);
@@ -771,7 +771,7 @@ export default function DashboardView({
     window.addEventListener("kamghar:new-data", handleNewData);
 
     const interval = setInterval(() => {
-      if (realtimeStatus !== "SUBSCRIBED") {
+      if (realtimeStatusRef.current !== "SUBSCRIBED") {
         triggerAutoRefresh();
       }
     }, 30000);
@@ -782,7 +782,7 @@ export default function DashboardView({
       window.removeEventListener("kamghar:new-data", handleNewData);
       clearInterval(interval);
     };
-  }, [triggerAutoRefresh, realtimeStatus]);
+  }, [triggerAutoRefresh]);
 
   const [settingsSaving, setSettingsSaving] = useState(false);
   const [settingsError, setSettingsError] = useState<string | null>(null);
@@ -912,14 +912,58 @@ export default function DashboardView({
     router.refresh();
   };
 
+  const openRateWorkerModal = (job: Job, app: JobApplicant) => {
+    const existingReview =
+      job.reviews?.find((r) => r.targetUserId === app.worker.id) ?? null;
+    const workerName =
+      app.worker.workerProfile?.name ||
+      app.worker.email.split("@")[0] ||
+      "Worker";
+    setRateWorkerModalData({
+      jobId: job.id,
+      jobTitle: job.title,
+      workerId: app.worker.id,
+      workerName,
+      workerPhoto: app.worker.workerProfile?.profilePhotoUrl ?? null,
+      existingReview,
+    });
+  };
+
   const handleStatusChange = async (jobId: string, newStatus: string) => {
     setUpdatingJobId(jobId);
     try {
       const res = await updateJobStatus(jobId, newStatus);
       if (res.success) {
+        const completedJob = postedJobs.find((j) => j.id === jobId);
         setPostedJobs((prev) =>
-          prev.map((j) => (j.id === jobId ? { ...j, status: newStatus as any } : j))
+          prev.map((j) =>
+            j.id === jobId
+              ? {
+                  ...j,
+                  status: newStatus as any,
+                  applications:
+                    newStatus === "COMPLETED" && j.applications
+                      ? j.applications.map((a) =>
+                          a.status === "ACCEPTED" ? { ...a, status: "COMPLETED" } : a
+                        )
+                      : j.applications,
+                }
+              : j
+          )
         );
+        if (newStatus === "COMPLETED" && completedJob) {
+          const workedApp = completedJob.applications?.find(
+            (a) => a.status === "ACCEPTED" || a.status === "COMPLETED"
+          );
+          if (workedApp) {
+            const alreadyReviewed = completedJob.reviews?.some(
+              (r) => r.targetUserId === workedApp.worker.id
+            );
+            if (!alreadyReviewed) {
+              openRateWorkerModal(completedJob, workedApp);
+            }
+          }
+        }
         startTransition(() => {
           router.refresh();
         });
@@ -2657,37 +2701,63 @@ export default function DashboardView({
                               </button>
                             );
                           })()}
-                          {job.status === "COMPLETED" && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const acceptedApp = job.applications?.find(
-                                  (a: any) => a.status === "ACCEPTED" || a.status === "COMPLETED"
-                                );
-                                setReceiptModalData({
-                                  job,
-                                  recruiter: {
-                                    name: user.recruiterProfile?.name || user.email.split("@")[0],
-                                    businessName: user.recruiterProfile?.businessName,
-                                    address: user.recruiterProfile?.address || job.address,
-                                  },
-                                  worker: {
-                                    name:
-                                      acceptedApp?.worker?.workerProfile?.name ||
-                                      acceptedApp?.worker?.email?.split("@")[0] ||
-                                      "Worker",
-                                    phone: acceptedApp?.worker?.phone,
-                                    kycStatus: acceptedApp?.worker?.workerProfile?.kycStatus,
-                                  },
-                                  paidAmount: acceptedApp?.proposedRate || job.budget,
-                                });
-                              }}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold rounded-lg bg-slate-100 text-slate-800 dark:bg-slate-800 dark:text-slate-200 hover:bg-slate-200 transition cursor-pointer"
-                            >
-                              <FileText className="w-3 h-3 text-orange-600" />
-                              <span>Receipt</span>
-                            </button>
-                          )}
+                          {job.status === "COMPLETED" && (() => {
+                            const acceptedApp = job.applications?.find(
+                              (a: any) => a.status === "ACCEPTED" || a.status === "COMPLETED"
+                            );
+                            const existingReview = acceptedApp
+                              ? job.reviews?.find((r) => r.targetUserId === acceptedApp.worker.id) ?? null
+                              : null;
+
+                            return (
+                              <>
+                                {acceptedApp && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openRateWorkerModal(job, acceptedApp)}
+                                    className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold rounded-lg transition cursor-pointer border ${
+                                      existingReview
+                                        ? "bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300 border-amber-200 dark:border-amber-800 hover:bg-amber-100"
+                                        : "bg-amber-500 hover:bg-amber-600 text-white border-amber-500 shadow-xs"
+                                    }`}
+                                  >
+                                    <Star className={`w-3 h-3 ${existingReview ? "fill-amber-400 text-amber-500" : "fill-white"}`} />
+                                    <span>
+                                      {existingReview
+                                        ? `Rated ${existingReview.rating}/5`
+                                        : tx("Rate Worker", "मूल्याङ्कन गर्नुहोस्")}
+                                    </span>
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setReceiptModalData({
+                                      job,
+                                      recruiter: {
+                                        name: user.recruiterProfile?.name || user.email.split("@")[0],
+                                        businessName: user.recruiterProfile?.businessName,
+                                        address: user.recruiterProfile?.address || job.address,
+                                      },
+                                      worker: {
+                                        name:
+                                          acceptedApp?.worker?.workerProfile?.name ||
+                                          acceptedApp?.worker?.email?.split("@")[0] ||
+                                          "Worker",
+                                        phone: acceptedApp?.worker?.phone,
+                                        kycStatus: acceptedApp?.worker?.workerProfile?.kycStatus,
+                                      },
+                                      paidAmount: acceptedApp?.proposedRate || job.budget,
+                                    });
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold rounded-lg bg-slate-100 text-slate-800 dark:bg-slate-800 dark:text-slate-200 hover:bg-slate-200 transition cursor-pointer"
+                                >
+                                  <FileText className="w-3 h-3 text-orange-600" />
+                                  <span>Receipt</span>
+                                </button>
+                              </>
+                            );
+                          })()}
                           {job.status === "OPEN" ? (
                             <button
                               disabled={updatingJobId === job.id}
@@ -2896,6 +2966,29 @@ export default function DashboardView({
                                         </div>
 
                                         <div className="flex items-center gap-2">
+                                          {(app.status === "COMPLETED" ||
+                                            (app.status === "ACCEPTED" && job.status === "COMPLETED")) && (() => {
+                                            const existingReview =
+                                              job.reviews?.find((r) => r.targetUserId === app.worker.id) ?? null;
+                                            return (
+                                              <button
+                                                type="button"
+                                                onClick={() => openRateWorkerModal(job, app)}
+                                                className={`px-2 py-1 text-[11px] font-bold rounded-lg border flex items-center gap-1 cursor-pointer transition ${
+                                                  existingReview
+                                                    ? "bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300 border-amber-200 dark:border-amber-800 hover:bg-amber-100"
+                                                    : "bg-amber-500 hover:bg-amber-600 text-white border-amber-500"
+                                                }`}
+                                              >
+                                                <Star className={`w-3 h-3 ${existingReview ? "fill-amber-400 text-amber-500" : "fill-white"}`} />
+                                                <span>
+                                                  {existingReview
+                                                    ? `Rated ${existingReview.rating}/5`
+                                                    : tx("Rate Worker", "मूल्याङ्कन")}
+                                                </span>
+                                              </button>
+                                            );
+                                          })()}
                                           {app.status === "COMPLETED" && (
                                             <button
                                               type="button"
@@ -4128,6 +4221,8 @@ export default function DashboardView({
           isOpen={!!activeChat}
           onClose={() => setActiveChat(null)}
           conversationId={activeChat.conversationId}
+          targetUserId={activeChat.targetUserId}
+          jobId={activeChat.jobId}
           recipientName={activeChat.recipientName}
           recipientRole={activeChat.recipientRole}
           recipientPhoto={activeChat.recipientPhoto}
@@ -4176,6 +4271,40 @@ export default function DashboardView({
           recruiter={receiptModalData.recruiter}
           worker={receiptModalData.worker}
           paidAmount={receiptModalData.paidAmount}
+        />
+      )}
+
+      {/* ── Worker Rating & Review Modal ──────────────────── */}
+      {rateWorkerModalData && (
+        <RateWorkerModal
+          isOpen={!!rateWorkerModalData}
+          onClose={() => setRateWorkerModalData(null)}
+          jobId={rateWorkerModalData.jobId}
+          jobTitle={rateWorkerModalData.jobTitle}
+          workerId={rateWorkerModalData.workerId}
+          workerName={rateWorkerModalData.workerName}
+          workerPhoto={rateWorkerModalData.workerPhoto}
+          existingReview={rateWorkerModalData.existingReview}
+          onSuccess={(savedReview) => {
+            setPostedJobs((prev) =>
+              prev.map((j) => {
+                if (j.id !== savedReview.jobId) return j;
+                const existingIdx = (j.reviews ?? []).findIndex(
+                  (r) => r.targetUserId === savedReview.targetUserId
+                );
+                const nextReviews = [...(j.reviews ?? [])];
+                if (existingIdx >= 0) {
+                  nextReviews[existingIdx] = savedReview;
+                } else {
+                  nextReviews.push(savedReview);
+                }
+                return { ...j, reviews: nextReviews };
+              })
+            );
+            startTransition(() => {
+              router.refresh();
+            });
+          }}
         />
       )}
 

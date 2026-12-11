@@ -29,8 +29,8 @@ export async function updateSession(request: NextRequest) {
     }
   );
 
-  // Refresh auth session token if expired
-  await supabase.auth.getUser();
+  // Refresh auth session token if expired (uses local JWKS verification when available)
+  await supabase.auth.getClaims();
 
   return supabaseResponse;
 }

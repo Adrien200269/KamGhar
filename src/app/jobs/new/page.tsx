@@ -1,5 +1,5 @@
 import { redirect } from "next/navigation";
-import { createClient } from "@/lib/supabase/server";
+import { getFastAuthUserId } from "@/lib/auth-server";
 import { prisma } from "@/lib/prisma";
 import { NEPAL_DISTRICTS } from "@/lib/constants";
 import LiquidGlassNewJobPopup from "./liquid-glass-new-job-popup";
@@ -11,18 +11,18 @@ export const metadata = {
 };
 
 export default async function NewJobPage() {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const userId = await getFastAuthUserId();
 
-  if (!user) {
+  if (!userId) {
     redirect("/login?redirect=/jobs/new");
   }
 
   const dbUser = await prisma.user.findUnique({
-    where: { id: user.id },
-    include: { recruiterProfile: true, workerProfile: true },
+    where: { id: userId },
+    select: {
+      role: true,
+      recruiterProfile: { select: { address: true } },
+    },
   });
 
   if (dbUser?.role === "WORKER") {

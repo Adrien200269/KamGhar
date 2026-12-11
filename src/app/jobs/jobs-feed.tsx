@@ -115,7 +115,10 @@ export default function JobsFeed({
   const [jobs, setJobs] = useState<JobItem[]>(initialJobs);
   const [appliedIds, setAppliedIds] = useState<Set<string>>(new Set(appliedJobIds));
   const [isLoggedIn, setIsLoggedIn] = useState(initialIsLoggedIn);
-  const [realtimeStatus, setRealtimeStatus] = useState<string>("CONNECTING");
+  const realtimeStatusRef = useRef<string>("CONNECTING");
+  const setRealtimeStatus = useCallback((status: string) => {
+    realtimeStatusRef.current = status;
+  }, []);
 
   // Filter states
   const [search, setSearch] = useState(paramSearch);
@@ -226,8 +229,8 @@ export default function JobsFeed({
 
   useEffect(() => {
     const supabase = createClient();
-    supabase.auth.getUser().then(({ data }) => {
-      setIsLoggedIn(!!data.user);
+    supabase.auth.getSession().then(({ data }) => {
+      setIsLoggedIn(!!data.session?.user);
     });
 
     const {
@@ -377,16 +380,26 @@ export default function JobsFeed({
     bindings: jobFeedBindings,
   });
 
-  // Automatic background refetching on tab focus, new notifications, and fallback interval
+  // Automatic background refetching when disconnected, on job notifications, and fallback interval
   useEffect(() => {
     const handleVisibility = () => {
-      if (!document.hidden) void silentRefetchJobs();
+      if (!document.hidden && realtimeStatusRef.current !== "SUBSCRIBED") {
+        void silentRefetchJobs();
+      }
     };
     const handleFocus = () => {
-      void silentRefetchJobs();
+      if (realtimeStatusRef.current !== "SUBSCRIBED") {
+        void silentRefetchJobs();
+      }
     };
-    const handleNewData = () => {
-      void silentRefetchJobs(true);
+    const handleNewData = (event: Event) => {
+      const detail = (event as CustomEvent<Array<{ type?: string }>>).detail;
+      const hasJobEvent = Array.isArray(detail)
+        ? detail.some((n) => n?.type !== "MESSAGE")
+        : true;
+      if (hasJobEvent) {
+        void silentRefetchJobs(true);
+      }
     };
 
     document.addEventListener("visibilitychange", handleVisibility);
@@ -394,7 +407,7 @@ export default function JobsFeed({
     window.addEventListener("kamghar:new-data", handleNewData);
 
     const interval = setInterval(() => {
-      if (realtimeStatus !== "SUBSCRIBED" && !filterStateRef.current.hasOpenModal) {
+      if (realtimeStatusRef.current !== "SUBSCRIBED" && !filterStateRef.current.hasOpenModal) {
         void silentRefetchJobs();
       }
     }, 30000);
@@ -405,7 +418,7 @@ export default function JobsFeed({
       window.removeEventListener("kamghar:new-data", handleNewData);
       clearInterval(interval);
     };
-  }, [silentRefetchJobs, realtimeStatus]);
+  }, [silentRefetchJobs]);
 
   const handleFilterChange = useCallback(
     (

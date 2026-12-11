@@ -1,9 +1,11 @@
 "use server";
 
+import { cache } from "react";
 import { revalidatePath } from "next/cache";
 import { ApplicationStatus, JobStatus, Prisma } from "@prisma/client";
 import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
+import { getFastAuthUser, getFastAuthUserId } from "@/lib/auth-server";
 import { prisma } from "@/lib/prisma";
 
 const WorkerOnboardingInputSchema = z.object({
@@ -68,8 +70,7 @@ export async function completeWorkerOnboarding(data: {
     return { success: false, error: parsed.error.issues[0]?.message || "Invalid onboarding data." };
   }
 
-  const supabase = await createClient();
-  const { data: { user } } = await supabase.auth.getUser();
+  const user = await getFastAuthUser();
   if (!user) return { success: false, error: "Not authenticated" };
 
   try {
@@ -82,7 +83,7 @@ export async function completeWorkerOnboarding(data: {
     }
 
     const v = parsed.data;
-    const fallbackName = v.name?.trim() || user.user_metadata?.name || user.email?.split("@")[0] || "Worker";
+    const fallbackName = v.name?.trim() || (typeof user.user_metadata?.name === "string" ? user.user_metadata.name : null) || user.email?.split("@")[0] || "Worker";
     await prisma.workerProfile.upsert({
       where: { userId: user.id },
       update: {
@@ -129,8 +130,7 @@ export async function completeRecruiterOnboarding(data: {
     return { success: false, error: parsed.error.issues[0]?.message || "Invalid onboarding data." };
   }
 
-  const supabase = await createClient();
-  const { data: { user } } = await supabase.auth.getUser();
+  const user = await getFastAuthUser();
   if (!user) return { success: false, error: "Not authenticated" };
 
   try {
@@ -143,7 +143,7 @@ export async function completeRecruiterOnboarding(data: {
     }
 
     const v = parsed.data;
-    const fallbackName = v.name?.trim() || user.user_metadata?.name || user.email?.split("@")[0] || "Recruiter";
+    const fallbackName = v.name?.trim() || (typeof user.user_metadata?.name === "string" ? user.user_metadata.name : null) || user.email?.split("@")[0] || "Recruiter";
     await prisma.recruiterProfile.upsert({
       where: { userId: user.id },
       update: {
@@ -182,9 +182,8 @@ export async function updateUserProfileSettings(data: {
   skills?: string[];
   businessName?: string;
 }): Promise<ProfileActionResult> {
-  const supabase = await createClient();
-  const { data: { user }, error: authErr } = await supabase.auth.getUser();
-  if (authErr || !user) return { success: false, error: "Not authenticated" };
+  const user = await getFastAuthUser();
+  if (!user) return { success: false, error: "Not authenticated" };
 
   try {
     const dbUser = await prisma.user.findUnique({
@@ -232,7 +231,7 @@ export async function updateUserProfileSettings(data: {
       }
     }
 
-    const fallbackName = data.name?.trim() || user.user_metadata?.name || user.email?.split("@")[0] || "User";
+    const fallbackName = data.name?.trim() || (typeof user.user_metadata?.name === "string" ? user.user_metadata.name : null) || user.email?.split("@")[0] || "User";
 
     if (dbUser.role === "WORKER") {
       await prisma.workerProfile.upsert({
@@ -658,9 +657,8 @@ const userWithProfileInclude = {
 };
 
 export async function getCurrentUserProfile() {
-  const supabase = await createClient();
-  const { data: { user }, error } = await supabase.auth.getUser();
-  if (error || !user) return null;
+  const user = await getFastAuthUser();
+  if (!user) return null;
 
   let dbUser = await prisma.user.findUnique({
     where: { id: user.id },
@@ -669,7 +667,7 @@ export async function getCurrentUserProfile() {
 
   if (!dbUser && user.email) {
     const role = (user.user_metadata?.role as "WORKER" | "RECRUITER") || "WORKER";
-    const name = user.user_metadata?.name || user.email.split("@")[0];
+    const name = (typeof user.user_metadata?.name === "string" ? user.user_metadata.name : null) || user.email.split("@")[0];
     try {
       dbUser = await prisma.user.create({
         data: {
@@ -743,12 +741,13 @@ export async function getPublicWorkers(filters?: {
     where.kycStatus = "VERIFIED";
   }
 
-  const supabase = await createClient();
-  const { data: { user } } = await supabase.auth.getUser();
+  const userId = await getFastAuthUserId();
+  const user = userId ? { id: userId } : null;
 
   try {
     const workers = await prisma.workerProfile.findMany({
       where,
+      take: 100,
       orderBy: [
         { isFeatured: "desc" },
         { isAvailableNow: "desc" },
@@ -860,9 +859,9 @@ export async function getPublicWorkers(filters?: {
 
 /* ── Toggle Worker Live Availability ("Available Now") ────────── */
 export async function toggleWorkerAvailability(): Promise<ProfileActionResult & { isAvailableNow?: boolean }> {
-  const supabase = await createClient();
-  const { data: { user }, error: authErr } = await supabase.auth.getUser();
-  if (authErr || !user) return { success: false, error: "Not authenticated" };
+  const userId = await getFastAuthUserId();
+  if (!userId) return { success: false, error: "Not authenticated" };
+  const user = { id: userId };
 
   try {
     const profile = await prisma.workerProfile.findUnique({
@@ -902,12 +901,9 @@ export async function updateWorkerLiveLocation(coords: {
     return { success: false, error: "Invalid GPS coordinates." };
   }
 
-  const supabase = await createClient();
-  const {
-    data: { user },
-    error: authErr,
-  } = await supabase.auth.getUser();
-  if (authErr || !user) return { success: false, error: "Not authenticated" };
+  const userId = await getFastAuthUserId();
+  if (!userId) return { success: false, error: "Not authenticated" };
+  const user = { id: userId };
 
   try {
     const existing = await prisma.workerProfile.findUnique({
@@ -939,9 +935,9 @@ export async function updateWorkerAvailabilitySchedule(schedule: {
   endTime: string;
   note?: string;
 }): Promise<ProfileActionResult> {
-  const supabase = await createClient();
-  const { data: { user }, error: authErr } = await supabase.auth.getUser();
-  if (authErr || !user) return { success: false, error: "Not authenticated" };
+  const userId = await getFastAuthUserId();
+  if (!userId) return { success: false, error: "Not authenticated" };
+  const user = { id: userId };
 
   try {
     await prisma.workerProfile.update({
@@ -970,9 +966,9 @@ export async function updateWorkerAvailabilitySchedule(schedule: {
 export async function toggleUrgentAlertsPreference(): Promise<
   ProfileActionResult & { urgentAlertsEnabled?: boolean }
 > {
-  const supabase = await createClient();
-  const { data: { user }, error: authErr } = await supabase.auth.getUser();
-  if (authErr || !user) return { success: false, error: "Not authenticated" };
+  const userId = await getFastAuthUserId();
+  if (!userId) return { success: false, error: "Not authenticated" };
+  const user = { id: userId };
 
   try {
     const profile = await prisma.workerProfile.findUnique({
@@ -997,9 +993,9 @@ export async function toggleUrgentAlertsPreference(): Promise<
 
 /* ── Request Background Check (Worker Trust & Safety) ──────────── */
 export async function requestBackgroundCheck(): Promise<ProfileActionResult> {
-  const supabase = await createClient();
-  const { data: { user }, error: authErr } = await supabase.auth.getUser();
-  if (authErr || !user) return { success: false, error: "Not authenticated" };
+  const userId = await getFastAuthUserId();
+  if (!userId) return { success: false, error: "Not authenticated" };
+  const user = { id: userId };
 
   try {
     const profile = await prisma.workerProfile.findUnique({
@@ -1035,9 +1031,9 @@ export async function submitKycVerification(data: {
   documentNumber: string;
   documentUrl?: string | null;
 }): Promise<ProfileActionResult> {
-  const supabase = await createClient();
-  const { data: { user }, error: authErr } = await supabase.auth.getUser();
-  if (authErr || !user) return { success: false, error: "Not authenticated" };
+  const userId = await getFastAuthUserId();
+  if (!userId) return { success: false, error: "Not authenticated" };
+  const user = { id: userId };
 
   if (!data.documentNumber || !data.documentNumber.trim()) {
     return { success: false, error: "Document number is required." };
@@ -1099,10 +1095,10 @@ export async function submitKycVerification(data: {
 }
 
 /* ── Fetch Single Worker Profile by ID (for /workers/[id]) ────── */
-export async function getWorkerById(workerId: string) {
+const getWorkerByIdCached = cache(async (workerId: string) => {
   try {
-    const supabase = await createClient();
-    const { data: { user } } = await supabase.auth.getUser();
+    const userId = await getFastAuthUserId();
+    const user = userId ? { id: userId } : null;
 
     // workerId can be either worker_profiles.id or user.id
     const worker = await prisma.user.findFirst({
@@ -1231,4 +1227,8 @@ export async function getWorkerById(workerId: string) {
     console.error("Error fetching worker by ID:", err);
     return null;
   }
+});
+
+export async function getWorkerById(workerId: string) {
+  return getWorkerByIdCached(workerId);
 }
