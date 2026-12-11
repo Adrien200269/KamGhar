@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition, useMemo, useRef, useEffect } from "react";
+import { useState, useTransition, useMemo, useRef, useEffect, useCallback } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
@@ -259,6 +259,98 @@ export default function WorkersFeed({
   };
 
   const [isPending, startTransition] = useTransition();
+  const lastRefetchAtRef = useRef(0);
+
+  const filterStateRef = useRef({
+    search,
+    selectedSkill,
+    selectedDistrict,
+    onlyAvailable,
+    onlyVerified,
+  });
+  useEffect(() => {
+    filterStateRef.current = {
+      search,
+      selectedSkill,
+      selectedDistrict,
+      onlyAvailable,
+      onlyVerified,
+    };
+  }, [search, selectedSkill, selectedDistrict, onlyAvailable, onlyVerified]);
+
+  const silentRefetchWorkers = useCallback(async (force = false) => {
+    if (typeof document !== "undefined" && document.hidden) return;
+    const now = Date.now();
+    if (!force && now - lastRefetchAtRef.current < 5000) return;
+    lastRefetchAtRef.current = now;
+
+    const current = filterStateRef.current;
+    const reqId = ++latestReqRef.current;
+    try {
+      const updated = await getPublicWorkers({
+        search: current.search,
+        skill: current.selectedSkill,
+        district: current.selectedDistrict,
+        availableOnly: current.onlyAvailable,
+        verifiedOnly: current.onlyVerified,
+      });
+      if (reqId !== latestReqRef.current) return;
+      setWorkers(
+        (updated as unknown as WorkerItem[]).filter(isNotAdminWorker)
+      );
+    } catch {
+      // Non-blocking background refetch
+    }
+  }, []);
+
+  // Sync local state when server props refresh via router.refresh()
+  useEffect(() => {
+    const f = filterStateRef.current;
+    const hasCustomClientFilters =
+      f.search !== paramSearch ||
+      f.selectedSkill !== paramSkill ||
+      f.selectedDistrict !== paramDistrict ||
+      f.onlyAvailable ||
+      f.onlyVerified;
+
+    if (hasCustomClientFilters) {
+      void silentRefetchWorkers(true);
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      setWorkers(initialWorkers.filter(isNotAdminWorker));
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [initialWorkers, paramSearch, paramSkill, paramDistrict, silentRefetchWorkers]);
+
+  // Automatic background refetching on tab focus, new notifications, and interval
+  useEffect(() => {
+    const handleVisibility = () => {
+      if (!document.hidden) void silentRefetchWorkers();
+    };
+    const handleFocus = () => {
+      void silentRefetchWorkers();
+    };
+    const handleNewData = () => {
+      void silentRefetchWorkers(true);
+    };
+
+    document.addEventListener("visibilitychange", handleVisibility);
+    window.addEventListener("focus", handleFocus);
+    window.addEventListener("kamghar:new-data", handleNewData);
+
+    const interval = setInterval(() => {
+      void silentRefetchWorkers();
+    }, 30000);
+
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibility);
+      window.removeEventListener("focus", handleFocus);
+      window.removeEventListener("kamghar:new-data", handleNewData);
+      clearInterval(interval);
+    };
+  }, [silentRefetchWorkers]);
 
   const handleFilterChange = (
     newSearch = search,

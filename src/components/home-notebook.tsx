@@ -262,13 +262,28 @@ export default function HomeNotebook() {
   const [fieldLogs, setFieldLogs] = useState<FieldLogItem[]>(INITIAL_FIELD_LOGS);
 
   useEffect(() => {
-    getRealFieldLogs()
-      .then((logs) => {
-        if (logs && logs.length > 0) {
-          setFieldLogs(logs);
-        }
-      })
-      .catch(() => {});
+    let active = true;
+    const loadFieldLogs = () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      getRealFieldLogs()
+        .then((logs) => {
+          if (active && logs && logs.length > 0) {
+            setFieldLogs(logs);
+          }
+        })
+        .catch(() => {});
+    };
+
+    loadFieldLogs();
+    const handleVisibility = () => {
+      if (!document.hidden) loadFieldLogs();
+    };
+    document.addEventListener("visibilitychange", handleVisibility);
+
+    return () => {
+      active = false;
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
   }, []);
 
   // New Note Form State

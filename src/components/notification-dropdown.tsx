@@ -33,25 +33,53 @@ interface NotificationDropdownProps {
     recipientRole?: string;
     recipientVerified?: boolean;
   }) => void;
+  onNewData?: (notifications: NotificationItem[]) => void;
 }
 
-export default function NotificationDropdown({ onOpenChat }: NotificationDropdownProps) {
+export default function NotificationDropdown({ onOpenChat, onNewData }: NotificationDropdownProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
   const [loading, setLoading] = useState(false);
   const [activeTab, setActiveTab] = useState<"ALL" | "MESSAGES" | "JOBS">("ALL");
   const dropdownRef = useRef<HTMLDivElement | null>(null);
+  const knownNotifIdsRef = useRef<Set<string> | null>(null);
+  const onNewDataRef = useRef(onNewData);
+  const lastFetchAtRef = useRef<number>(0);
   const router = useRouter();
   const { lang, tx } = useLanguage();
 
-  const fetchNotifs = async () => {
+  useEffect(() => {
+    onNewDataRef.current = onNewData;
+  }, [onNewData]);
+
+  const fetchNotifs = async (force = false) => {
     // Avoid hammering network when tab is hidden or in background
     if (typeof document !== "undefined" && document.hidden) return;
+    const now = Date.now();
+    if (!force && now - lastFetchAtRef.current < 2500) return;
+    lastFetchAtRef.current = now;
+
     try {
       const data = await getUserNotifications();
       setNotifications(data.notifications);
       setUnreadCount(data.unreadCount);
+
+      const nextIds = new Set(data.notifications.map((n) => n.id));
+      if (knownNotifIdsRef.current !== null) {
+        const hasNewItems = data.notifications.some(
+          (n) => !knownNotifIdsRef.current!.has(n.id)
+        );
+        if (hasNewItems) {
+          onNewDataRef.current?.(data.notifications);
+          if (typeof window !== "undefined") {
+            window.dispatchEvent(
+              new CustomEvent("kamghar:new-data", { detail: data.notifications })
+            );
+          }
+        }
+      }
+      knownNotifIdsRef.current = nextIds;
     } catch (err) {
       console.error("Error polling notifications:", err);
     }
@@ -59,21 +87,26 @@ export default function NotificationDropdown({ onOpenChat }: NotificationDropdow
 
   useEffect(() => {
     const initialTimer = setTimeout(() => {
-      fetchNotifs();
+      fetchNotifs(true);
     }, 0);
-    const interval = setInterval(fetchNotifs, 15000);
+    const interval = setInterval(() => fetchNotifs(), 15000);
 
     const handleVisibility = () => {
       if (!document.hidden) {
         fetchNotifs();
       }
     };
+    const handleFocus = () => {
+      fetchNotifs();
+    };
     document.addEventListener("visibilitychange", handleVisibility);
+    window.addEventListener("focus", handleFocus);
 
     return () => {
       clearTimeout(initialTimer);
       clearInterval(interval);
       document.removeEventListener("visibilitychange", handleVisibility);
+      window.removeEventListener("focus", handleFocus);
     };
   }, []);
 

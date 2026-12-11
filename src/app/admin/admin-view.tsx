@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition, useMemo, useRef, useEffect } from "react";
+import { useState, useTransition, useMemo, useRef, useEffect, useCallback } from "react";
 import Link from "next/link";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
@@ -639,6 +639,74 @@ export default function AdminView({
     boost7Days: 250,
     feature30Days: 600,
   });
+
+  const hasOpenModalRef = useRef(false);
+  const lastAdminRefreshRef = useRef(0);
+  useEffect(() => {
+    hasOpenModalRef.current = Boolean(
+      roleChangeTarget ||
+        deleteUserTarget ||
+        phoneEditTarget ||
+        deleteJobTarget ||
+        rejectKycTarget ||
+        strikeModalUser ||
+        resolveJobModal ||
+        deleteReviewTarget ||
+        showAddCategoryModal ||
+        showManualTxModal ||
+        showVatReceiptModal ||
+        previewDocUrl
+    );
+  }, [
+    roleChangeTarget,
+    deleteUserTarget,
+    phoneEditTarget,
+    deleteJobTarget,
+    rejectKycTarget,
+    strikeModalUser,
+    resolveJobModal,
+    deleteReviewTarget,
+    showAddCategoryModal,
+    showManualTxModal,
+    showVatReceiptModal,
+    previewDocUrl,
+  ]);
+
+  const triggerAdminRefresh = useCallback(
+    (force = false) => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      if (hasOpenModalRef.current) return;
+      const now = Date.now();
+      if (!force && now - lastAdminRefreshRef.current < 5000) return;
+      lastAdminRefreshRef.current = now;
+      startTransition(() => {
+        router.refresh();
+      });
+    },
+    [router]
+  );
+
+  useEffect(() => {
+    const handleVisibility = () => {
+      if (!document.hidden) triggerAdminRefresh();
+    };
+    const handleFocus = () => {
+      triggerAdminRefresh();
+    };
+
+    document.addEventListener("visibilitychange", handleVisibility);
+    window.addEventListener("focus", handleFocus);
+
+    const interval = setInterval(() => {
+      triggerAdminRefresh();
+    }, 30000);
+
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibility);
+      window.removeEventListener("focus", handleFocus);
+      clearInterval(interval);
+    };
+  }, [triggerAdminRefresh]);
 
   const filteredTransactions = useMemo(() => {
     return initialTransactions.filter((tx) => {

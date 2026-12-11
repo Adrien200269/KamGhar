@@ -14,10 +14,11 @@ import {
   Phone,
   Navigation,
   X,
+  ExternalLink,
 } from "lucide-react";
 import "maplibre-gl/dist/maplibre-gl.css";
 import type { Map, Marker } from "maplibre-gl";
-import { calculateHaversineDistanceKm, formatDistance, DEFAULT_MAP_CENTER } from "@/lib/geo";
+import { calculateHaversineDistanceKm, formatDistance, DEFAULT_MAP_CENTER, getGoogleMapsDirectionsUrl } from "@/lib/geo";
 import { useLanguage } from "./language-provider";
 
 function escapeHtmlText(val: string): string {
@@ -432,16 +433,37 @@ export default function InteractiveMapView({
                 </p>
               </div>
 
-              {onSelectItem && (
-                <button
-                  type="button"
-                  onClick={() => onSelectItem(selectedItem)}
-                  className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-bold shadow-md hover:shadow-orange-500/25 active:scale-95 transition"
-                >
-                  <span>{selectedItem.type === "WORKER" ? tx("View & Hire", "विवरण र काम दिनुहोस्") : tx("View & Apply", "हेर्नुहोस् र आवेदन दिनुहोस्")}</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </button>
-              )}
+              <div className="flex items-center gap-2 flex-wrap justify-end">
+                {selectedItem.type === "JOB" && (
+                  <a
+                    href={getGoogleMapsDirectionsUrl({
+                      latitude: selectedItem.latitude,
+                      longitude: selectedItem.longitude,
+                      address: selectedItem.address,
+                      origin: userLocation,
+                    })}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-md active:scale-95 transition"
+                    title={tx("Navigate to work site in Google Maps", "गुगल म्यापमा बाटो हेर्नुहोस्")}
+                  >
+                    <Navigation className="w-3.5 h-3.5" />
+                    <span>{tx("Navigate", "नेभिगेट")}</span>
+                    <ExternalLink className="w-3 h-3 opacity-85" />
+                  </a>
+                )}
+
+                {onSelectItem && (
+                  <button
+                    type="button"
+                    onClick={() => onSelectItem(selectedItem)}
+                    className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-bold shadow-md hover:shadow-orange-500/25 active:scale-95 transition"
+                  >
+                    <span>{selectedItem.type === "WORKER" ? tx("View & Hire", "विवरण र काम दिनुहोस्") : tx("View & Apply", "हेर्नुहोस् र आवेदन दिनुहोस्")}</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         </div>

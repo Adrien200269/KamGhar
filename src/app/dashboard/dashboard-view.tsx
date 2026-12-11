@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useMemo, startTransition } from "react";
+import { useState, useEffect, useMemo, useRef, useCallback, startTransition } from "react";
 import Link from "next/link";
 import Image from "next/image";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -73,6 +73,7 @@ import WorkerVisitingCardModal from "@/components/worker-visiting-card-modal";
 import SafetyToolkitModal from "@/components/safety-toolkit-modal";
 import { getJobWhatsAppUrl, getWorkerWhatsAppUrl } from "@/lib/whatsapp";
 import { getRemainingBoostInfo } from "@/lib/boost";
+import { getGoogleMapsDirectionsUrl } from "@/lib/geo";
 import { getApproximateBsDate } from "@/lib/nepali-date";
 import { SKILL_CATEGORIES } from "@/lib/constants";
 import { signOutUser } from "@/app/actions/auth";
@@ -654,6 +655,54 @@ export default function DashboardView({
     user.workerProfile?.skills,
     user.recruiterProfile?.kycStatus,
   ]);
+  const lastAutoRefreshAtRef = useRef(0);
+  const showSettingsModalRef = useRef(showSettingsModal);
+  useEffect(() => {
+    showSettingsModalRef.current = showSettingsModal;
+  }, [showSettingsModal]);
+
+  const triggerAutoRefresh = useCallback(
+    (force = false) => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      if (showSettingsModalRef.current) return;
+      const now = Date.now();
+      if (!force && now - lastAutoRefreshAtRef.current < 4000) return;
+      lastAutoRefreshAtRef.current = now;
+      startTransition(() => {
+        router.refresh();
+      });
+    },
+    [router]
+  );
+
+  // Automatic refetching when tab regains focus, new notifications arrive, or on periodic poll
+  useEffect(() => {
+    const handleVisibility = () => {
+      if (!document.hidden) triggerAutoRefresh();
+    };
+    const handleFocus = () => {
+      triggerAutoRefresh();
+    };
+    const handleNewData = () => {
+      triggerAutoRefresh(true);
+    };
+
+    document.addEventListener("visibilitychange", handleVisibility);
+    window.addEventListener("focus", handleFocus);
+    window.addEventListener("kamghar:new-data", handleNewData);
+
+    const interval = setInterval(() => {
+      triggerAutoRefresh();
+    }, 30000);
+
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibility);
+      window.removeEventListener("focus", handleFocus);
+      window.removeEventListener("kamghar:new-data", handleNewData);
+      clearInterval(interval);
+    };
+  }, [triggerAutoRefresh]);
+
   const [settingsSaving, setSettingsSaving] = useState(false);
   const [settingsError, setSettingsError] = useState<string | null>(null);
   const [settingsSuccess, setSettingsSuccess] = useState<string | null>(null);
@@ -1092,6 +1141,7 @@ export default function DashboardView({
 
               <NotificationDropdown
                 onOpenChat={(chat) => setActiveChat(chat)}
+                onNewData={() => triggerAutoRefresh(true)}
               />
               <ThemeToggle />
               <LanguageToggle />
@@ -2023,9 +2073,11 @@ export default function DashboardView({
                         ? `${app.job.latitude},${app.job.longitude}`
                         : encodeURIComponent(`${app.job.address}, Nepal`);
 
-                      const googleDirectionsUrl = hasCoords
-                        ? `https://www.google.com/maps/dir/?api=1&destination=${app.job.latitude},${app.job.longitude}`
-                        : `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(app.job.address + ", Nepal")}`;
+                      const googleDirectionsUrl = getGoogleMapsDirectionsUrl({
+                        latitude: app.job.latitude,
+                        longitude: app.job.longitude,
+                        address: app.job.address,
+                      });
 
                       const isMapExpanded = expandedAppMapId === app.id;
 
@@ -2322,6 +2374,18 @@ export default function DashboardView({
                                 <span>In-App Chat</span>
                               </button>
 
+                              <a
+                                href={googleDirectionsUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold shadow-xs transition-all"
+                                title={tx("Navigate to work site in Google Maps", "गुगल म्यापमा कार्यस्थलको बाटो हेर्नुहोस्")}
+                              >
+                                <Navigation className="w-3.5 h-3.5" />
+                                <span>{tx("Navigate", "नेभिगेट")}</span>
+                                <ExternalLink className="w-3 h-3 opacity-80" />
+                              </a>
+
                               <button
                                 type="button"
                                 onClick={() =>
@@ -2329,7 +2393,7 @@ export default function DashboardView({
                                 }
                                 className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-bold shadow-xs transition-all cursor-pointer"
                               >
-                                <Navigation className="w-3.5 h-3.5 text-orange-500" />
+                                <MapPin className="w-3.5 h-3.5 text-orange-500" />
                                 <span>{isMapExpanded ? "Hide Map" : "View Exact Map"}</span>
                               </button>
                             </div>

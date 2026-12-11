@@ -18,7 +18,7 @@ import {
 } from "lucide-react";
 import "maplibre-gl/dist/maplibre-gl.css";
 import type { Map, Marker } from "maplibre-gl";
-import { calculateHaversineDistanceKm, formatDistance } from "@/lib/geo";
+import { calculateHaversineDistanceKm, formatDistance, getGoogleMapsDirectionsUrl } from "@/lib/geo";
 import { useLanguage } from "./language-provider";
 import { getWorkerTier } from "@/lib/constants";
 
@@ -89,6 +89,12 @@ export default function LiveRouteTrackerModal({
     : rawPhone.length === 10
     ? `977${rawPhone}`
     : "";
+
+  const googleMapsUrl = getGoogleMapsDirectionsUrl({
+    latitude: jobCoords.lat,
+    longitude: jobCoords.lng,
+    address: jobAddress,
+  });
 
   const whatsAppMessage = encodeURIComponent(
     `Namaste ${worker.name}! I am tracking your arrival for '${jobTitle}' on KamGhar. See you soon at ${jobAddress}.`
@@ -276,16 +282,30 @@ export default function LiveRouteTrackerModal({
               </span>
             </div>
 
-            {/* Refresh / Simulate GPS button */}
-            <button
-              onClick={handleSimulateMovement}
-              type="button"
-              className="absolute bottom-3 right-3 bg-white/90 dark:bg-slate-900/90 hover:bg-white text-slate-800 dark:text-slate-200 text-xs font-bold px-3 py-1.5 rounded-xl shadow-md border border-slate-200 dark:border-slate-700 flex items-center gap-1.5 transition-all cursor-pointer"
-              title="Update live GPS coordinates"
-            >
-              <RotateCw className="w-3.5 h-3.5 text-orange-500" />
-              <span>{lang === "ne" ? "स्थान रिफ्रेस" : "Refresh GPS"}</span>
-            </button>
+            {/* Map Action Buttons: Google Maps Navigation + Refresh GPS */}
+            <div className="absolute bottom-3 right-3 flex items-center gap-2">
+              <a
+                href={googleMapsUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold px-3 py-1.5 rounded-xl shadow-md flex items-center gap-1.5 transition-all"
+                title={lang === "ne" ? "गुगल म्यापमा नेभिगेट गर्नुहोस्" : "Open turn-by-turn directions in Google Maps"}
+              >
+                <Navigation className="w-3.5 h-3.5" />
+                <span>{lang === "ne" ? "गुगल म्याप" : "Google Maps"}</span>
+                <ExternalLink className="w-3 h-3 opacity-85" />
+              </a>
+
+              <button
+                onClick={handleSimulateMovement}
+                type="button"
+                className="bg-white/90 dark:bg-slate-900/90 hover:bg-white text-slate-800 dark:text-slate-200 text-xs font-bold px-3 py-1.5 rounded-xl shadow-md border border-slate-200 dark:border-slate-700 flex items-center gap-1.5 transition-all cursor-pointer"
+                title="Update live GPS coordinates"
+              >
+                <RotateCw className="w-3.5 h-3.5 text-orange-500" />
+                <span>{lang === "ne" ? "स्थान रिफ्रेस" : "Refresh GPS"}</span>
+              </button>
+            </div>
           </div>
 
           {/* Details & Live ETA Cards */}

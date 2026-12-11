@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useTransition } from "react";
+import { useState, useEffect, useTransition, useRef, useCallback } from "react";
 import Link from "next/link";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
@@ -24,6 +24,7 @@ import {
   MessageCircle,
   Heart,
   Trash2,
+  Navigation,
 } from "lucide-react";
 import AppHeader from "@/components/app-header";
 import { applyToJob, deleteJob } from "@/app/actions/job";
@@ -35,6 +36,7 @@ import BoostPromoCard from "@/components/boost-promo-card";
 import SafetyToolkitModal from "@/components/safety-toolkit-modal";
 import { getJobWhatsAppUrl } from "@/lib/whatsapp";
 import { getRemainingBoostInfo } from "@/lib/boost";
+import { getGoogleMapsDirectionsUrl } from "@/lib/geo";
 import dynamic from "next/dynamic";
 
 const MapPicker = dynamic(() => import("@/components/map-picker"), { ssr: false });
@@ -65,6 +67,60 @@ export default function JobDetailsView({
   const [copied, setCopied] = useState(false);
   const [showSafetyModal, setShowSafetyModal] = useState(false);
   const [isSaved, setIsSaved] = useState(false);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setHasApplied(initialHasApplied);
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [initialHasApplied]);
+
+  const hasOpenModalRef = useRef(false);
+  const lastRefreshAtRef = useRef(0);
+  useEffect(() => {
+    hasOpenModalRef.current = Boolean(
+      showApplyModal || showBoostModal || showDeleteModal || showSafetyModal
+    );
+  }, [showApplyModal, showBoostModal, showDeleteModal, showSafetyModal]);
+
+  const triggerRefresh = useCallback(
+    (force = false) => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      if (hasOpenModalRef.current) return;
+      const now = Date.now();
+      if (!force && now - lastRefreshAtRef.current < 5000) return;
+      lastRefreshAtRef.current = now;
+      router.refresh();
+    },
+    [router]
+  );
+
+  useEffect(() => {
+    const handleVisibility = () => {
+      if (!document.hidden) triggerRefresh();
+    };
+    const handleFocus = () => {
+      triggerRefresh();
+    };
+    const handleNewData = () => {
+      triggerRefresh(true);
+    };
+
+    document.addEventListener("visibilitychange", handleVisibility);
+    window.addEventListener("focus", handleFocus);
+    window.addEventListener("kamghar:new-data", handleNewData);
+
+    const interval = setInterval(() => {
+      triggerRefresh();
+    }, 30000);
+
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibility);
+      window.removeEventListener("focus", handleFocus);
+      window.removeEventListener("kamghar:new-data", handleNewData);
+      clearInterval(interval);
+    };
+  }, [triggerRefresh]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -473,18 +529,36 @@ export default function JobDetailsView({
         )}
 
         {/* Embedded Map Section */}
-        {job.latitude && job.longitude && (
+        {(job.latitude || job.longitude || job.address) && (
           <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200/80 dark:border-slate-800 p-6 shadow-sm space-y-3">
-            <h3 className="text-sm font-bold uppercase tracking-wider text-slate-400">
-              {tx("Gig Location on Map", "नक्सामा कामको स्थान")}
-            </h3>
-            <div className="h-64 rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-700">
-              <MapPicker
-                lat={job.latitude}
-                lng={job.longitude}
-                onChange={() => {}}
-              />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-bold uppercase tracking-wider text-slate-400">
+                {tx("Gig Location on Map", "नक्सामा कामको स्थान")}
+              </h3>
+              <a
+                href={getGoogleMapsDirectionsUrl({
+                  latitude: job.latitude,
+                  longitude: job.longitude,
+                  address: job.address,
+                })}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs transition"
+              >
+                <Navigation className="w-3.5 h-3.5" />
+                <span>{tx("Navigate via Google Maps", "गुगल म्यापबाट बाटो हेर्नुहोस्")}</span>
+                <ExternalLink className="w-3 h-3 opacity-85" />
+              </a>
             </div>
+            {job.latitude && job.longitude && (
+              <div className="h-64 rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-700">
+                <MapPicker
+                  lat={job.latitude}
+                  lng={job.longitude}
+                  onChange={() => {}}
+                />
+              </div>
+            )}
           </div>
         )}
       </main>

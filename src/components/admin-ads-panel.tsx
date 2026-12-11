@@ -2,7 +2,7 @@
 
 /* eslint-disable @next/next/no-img-element */
 
-import { useState, useTransition, useMemo } from "react";
+import { useState, useTransition, useMemo, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
 import {
@@ -81,6 +81,12 @@ export default function AdminAdsPanel({
   const [isPending, startTransition] = useTransition();
 
   const [ads, setAds] = useState<AdminAdItem[]>(initialAds);
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setAds(initialAds);
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [initialAds]);
   const [placementFilter, setPlacementFilter] = useState<"ALL" | AdPlacement>("ALL");
   const [statusFilter, setStatusFilter] = useState<"ALL" | "ACTIVE" | "PAUSED">("ALL");
 

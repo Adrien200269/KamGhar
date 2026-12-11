@@ -44,3 +44,46 @@ export const DEFAULT_MAP_CENTER = {
   lng: 85.324,
   name: "Kathmandu, Nepal",
 };
+
+/**
+ * Builds a Google Maps turn-by-turn directions URL for navigating to a job/work site.
+ * When `origin` is omitted, Google Maps uses the user's current live GPS location.
+ */
+export function getGoogleMapsDirectionsUrl(params: {
+  latitude?: number | null;
+  longitude?: number | null;
+  address?: string | null;
+  origin?: { lat: number; lng: number } | null;
+}): string {
+  const hasDestCoords =
+    typeof params.latitude === "number" &&
+    typeof params.longitude === "number" &&
+    Number.isFinite(params.latitude) &&
+    Number.isFinite(params.longitude) &&
+    (params.latitude !== 0 || params.longitude !== 0);
+
+  const rawAddress = params.address?.trim();
+  const destination = hasDestCoords
+    ? `${params.latitude},${params.longitude}`
+    : rawAddress
+    ? /nepal/i.test(rawAddress)
+      ? rawAddress
+      : `${rawAddress}, Nepal`
+    : "Kathmandu, Nepal";
+
+  const query = new URLSearchParams({
+    api: "1",
+    destination,
+  });
+
+  if (
+    params.origin &&
+    Number.isFinite(params.origin.lat) &&
+    Number.isFinite(params.origin.lng) &&
+    (params.origin.lat !== 0 || params.origin.lng !== 0)
+  ) {
+    query.set("origin", `${params.origin.lat},${params.origin.lng}`);
+  }
+
+  return `https://www.google.com/maps/dir/?${query.toString()}`;
+}

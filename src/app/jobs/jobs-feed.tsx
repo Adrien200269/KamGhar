@@ -32,13 +32,13 @@ import {
   CalendarClock,
   Zap,
 } from "lucide-react";
-import { applyToJob, getJobs } from "@/app/actions/job";
+import { applyToJob, getAppliedJobIds, getJobs } from "@/app/actions/job";
 import { NEPAL_DISTRICTS } from "@/lib/constants";
 import { extractPreferredTiming } from "@/lib/nepali-date";
 import { VoiceNoteRecorder, VoiceNotePlayer } from "@/components/voice-note";
 import { useLanguage } from "@/components/language-provider";
 import { createClient } from "@/lib/supabase/client";
-import { calculateHaversineDistanceKm, formatDistance } from "@/lib/geo";
+import { calculateHaversineDistanceKm, formatDistance, getGoogleMapsDirectionsUrl } from "@/lib/geo";
 import dynamic from "next/dynamic";
 
 const InteractiveMapView = dynamic(() => import("@/components/interactive-map-view"), { ssr: false });
@@ -240,6 +240,7 @@ export default function JobsFeed({
   const [isPending, startTransition] = useTransition();
   const searchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const latestReqRef = useRef(0);
+  const lastRefetchAtRef = useRef(0);
 
   useEffect(() => {
     return () => {
@@ -257,6 +258,116 @@ export default function JobsFeed({
   const [isApplying, setIsApplying] = useState(false);
   const [applyError, setApplyError] = useState<string | null>(null);
   const [applySuccessMessage, setApplySuccessMessage] = useState<string | null>(null);
+
+  const filterStateRef = useRef({
+    search,
+    selectedCategory,
+    selectedDistrict,
+    selectedUrgency,
+    selectedSort,
+    isLoggedIn,
+    hasOpenModal: Boolean(selectedJobForApply),
+  });
+  useEffect(() => {
+    filterStateRef.current = {
+      search,
+      selectedCategory,
+      selectedDistrict,
+      selectedUrgency,
+      selectedSort,
+      isLoggedIn,
+      hasOpenModal: Boolean(selectedJobForApply),
+    };
+  }, [
+    search,
+    selectedCategory,
+    selectedDistrict,
+    selectedUrgency,
+    selectedSort,
+    isLoggedIn,
+    selectedJobForApply,
+  ]);
+
+  const silentRefetchJobs = useCallback(async (force = false) => {
+    if (typeof document !== "undefined" && document.hidden) return;
+    const now = Date.now();
+    if (!force && now - lastRefetchAtRef.current < 5000) return;
+    lastRefetchAtRef.current = now;
+
+    const current = filterStateRef.current;
+    const reqId = ++latestReqRef.current;
+    try {
+      const [updated, refreshedApplied] = await Promise.all([
+        getJobs({
+          search: current.search,
+          category: current.selectedCategory,
+          district: current.selectedDistrict,
+          urgency: current.selectedUrgency,
+          sort: current.selectedSort,
+        }),
+        current.isLoggedIn ? getAppliedJobIds() : Promise.resolve(null),
+      ]);
+      if (reqId !== latestReqRef.current) return;
+      setJobs(updated as unknown as JobItem[]);
+      if (refreshedApplied) {
+        setAppliedIds(new Set(refreshedApplied));
+      }
+    } catch {
+      // Non-blocking background refetch
+    }
+  }, []);
+
+  // Keep local state synchronized when router.refresh() brings new initialJobs / appliedJobIds
+  useEffect(() => {
+    const f = filterStateRef.current;
+    const hasCustomClientFilters =
+      f.search !== paramSearch ||
+      f.selectedCategory !== paramCategory ||
+      f.selectedDistrict !== paramDistrict ||
+      f.selectedUrgency !== "ALL" ||
+      f.selectedSort !== "newest";
+
+    if (hasCustomClientFilters) {
+      void silentRefetchJobs(true);
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      setJobs(initialJobs);
+      setAppliedIds(new Set(appliedJobIds));
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [initialJobs, appliedJobIds, paramSearch, paramCategory, paramDistrict, silentRefetchJobs]);
+
+  // Automatic background refetching on tab focus, new notifications, and interval
+  useEffect(() => {
+    const handleVisibility = () => {
+      if (!document.hidden) void silentRefetchJobs();
+    };
+    const handleFocus = () => {
+      void silentRefetchJobs();
+    };
+    const handleNewData = () => {
+      void silentRefetchJobs(true);
+    };
+
+    document.addEventListener("visibilitychange", handleVisibility);
+    window.addEventListener("focus", handleFocus);
+    window.addEventListener("kamghar:new-data", handleNewData);
+
+    const interval = setInterval(() => {
+      if (!filterStateRef.current.hasOpenModal) {
+        void silentRefetchJobs();
+      }
+    }, 30000);
+
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibility);
+      window.removeEventListener("focus", handleFocus);
+      window.removeEventListener("kamghar:new-data", handleNewData);
+      clearInterval(interval);
+    };
+  }, [silentRefetchJobs]);
 
   const handleFilterChange = useCallback(
     (
@@ -774,6 +885,22 @@ export default function JobsFeed({
                     </div>
 
                     <div className="flex items-center gap-2">
+                      <a
+                        href={getGoogleMapsDirectionsUrl({
+                          latitude: job.latitude,
+                          longitude: job.longitude,
+                          address: job.address,
+                          origin: userLocation,
+                        })}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-xs text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 font-semibold px-2 py-1 rounded-lg transition"
+                        title={tx("Navigate in Google Maps", "गुगल म्यापमा बाटो हेर्नुहोस्")}
+                      >
+                        <Navigation className="w-3.5 h-3.5" />
+                        <span className="hidden sm:inline">{tx("Map", "म्याप")}</span>
+                      </a>
+
                       <Link
                         href={`/jobs/${job.id}`}
                         className="text-xs text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 font-semibold p-1"
